@@ -153,7 +153,8 @@
       (ok (equal "cöver.png" (canvas:uploaded-file-filename cover))
           "the backslash is kept, so canvas-protocol takes the last path segment")
       (ok (equalp (bytes 1 2 3) (canvas:uploaded-file-octets cover)))))
-  ;; htmx-client sends the same name (filename plus filename*).
+  ;; htmx-client sends the same name (UTF-8 in filename; form-data carries no
+  ;; filename* since mime-protocol 0.3.6, RFC 7578 4.2).
   (setf *uploaded* nil)
   (let ((r (post-files (m "UPLOAD-SCORE")
                        (list :score (list :filename +utf8-filename+ :content (octets +svg+)

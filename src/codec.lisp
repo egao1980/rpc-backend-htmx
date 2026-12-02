@@ -202,8 +202,9 @@
 ;;;   Content-Type: T CRLF CRLF <C> CRLF
 ;;; and the body ends --B-- CRLF. Build it with http-protocol's encoder,
 ;;; MAKE-MULTIPART-BODY (text fields as DATA, files as FILES), never a private
-;;; writer: it quotes N and F through mime-protocol (" CR LF percent-encoded,
-;;; filename* added for a non-ASCII F). mime-protocol MAKE-FORM-DATA is not
+;;; writer: it quotes N and F through mime-protocol (" CR LF percent-encoded;
+;;; a non-ASCII F goes out as UTF-8 in filename, never as filename*, RFC 7578
+;;; 4.2, since mime-protocol 0.3.6). mime-protocol MAKE-FORM-DATA is not
 ;;; used for files: it base64-encodes binary parts, which no browser does.
 ;;; :content-type is "multipart/form-data; boundary=B", :content-length the
 ;;; body's octet count.
