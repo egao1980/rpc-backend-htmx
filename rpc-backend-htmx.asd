@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "egao1980"
   :license "MIT"
@@ -14,10 +14,10 @@
                (:version "secrets-protocol" "0.1.3")
                ;; 0.5.0 (#19, #15): sessions through S0b's SESSION-HANDLER,
                ;; the trusted-proxy networks, the test client's cookie jar.
-               (:version "session-protocol" "0.2.0")
-               (:version "session-protocol/middleware" "0.2.0")
-               (:version "middleware-protocol" "0.1.0")
-               (:version "middleware-protocol/clack" "0.1.0")
+               (:version "session-protocol" "0.2.1")
+               (:version "session-protocol/middleware" "0.2.1")
+               (:version "middleware-protocol" "0.3.0")
+               (:version "middleware-backend-clack" "0.1.0")
                (:version "cache-protocol" "0.2.0")
                (:version "ip-protocol" "0.1.0")
                (:version "cl-cookie" "0.2.0")
@@ -35,7 +35,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "egao1980"
   :license "MIT"
@@ -47,7 +47,7 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.5.0"
+  :version "0.5.1"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
