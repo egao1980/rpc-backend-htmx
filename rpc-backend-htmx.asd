@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.6.1"
+  :version "0.7.0"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "egao1980"
   :license "MIT"
@@ -21,6 +21,8 @@
                (:version "cache-protocol" "0.2.0")
                (:version "ip-protocol" "0.1.0")
                (:version "cl-cookie" "0.2.0")
+               ;; 0.7.0 (#20): the token gate is middleware-token-gate's mixin.
+               (:version "middleware-token-gate" "0.1.0")
                ;; 0.6.1 (#10, #21): the token gate and cross-origin rule as policies.
                (:version "policy-protocol" "0.4.1")
                (:version "logic-protocol" "0.5.0")
@@ -39,7 +41,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.6.1"
+  :version "0.7.0"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "egao1980"
   :license "MIT"
@@ -51,7 +53,7 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.6.1"
+  :version "0.7.0"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")

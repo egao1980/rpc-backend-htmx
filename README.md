@@ -50,6 +50,8 @@ A session needs a secrets backend (ids) and a json-protocol backend (the stored 
 
 0.6.1: the cross-origin rule (#21) and the token gate (#10) are policy-protocol policies; behaviour unchanged, and each decision names the rule that refused a request. New deps: `policy-protocol` 0.4.1, `logic-protocol` + `logic-backend-datalog` 0.5.0.
 
+0.7.0 (#20): the token gate is [middleware-token-gate](https://github.com/egao1980/middleware-token-gate)'s `token-gate-handler` mixin, with this app's 403 and request boundary; same rules, same responses. The CSP stays the app's own layer, because each entry may set its own policy (0.6.0, #13). New dep: `middleware-token-gate` 0.1.0.
+
 0.6.0: request and response options.
 
 | Feature | API | State |

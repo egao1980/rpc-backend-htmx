@@ -59,10 +59,10 @@
         (t :403)))
 
 (defun %new-gate (count token-ok location cookie unused)
-  "The same facts through %HTMX-TOKEN-GATE, then the bootstrap use, as
-%TOKEN-GATE does."
+  "The same facts through the gate's policy (middleware-token-gate since
+0.7.0, #20), then the bootstrap use, as the gate does."
   (let ((decision (stack-policy:evaluate-policy
-                   'h::%htmx-token-gate
+                   'stack-middleware-token-gate:token-gate-policy
                    (list :action "request"
                          :context (cond ((zerop count) (when cookie (list '(valid-cookie))))
                                         ((and (= count 1) token-ok location)

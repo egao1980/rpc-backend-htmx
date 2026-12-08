@@ -30,8 +30,10 @@
 ;;;   read; the CSP header is on every response, the gate's 303 and 403, the
 ;;;   cross-origin 403 and every response that sets a session cookie included
 ;;;   (the CSP stays the last header, after the session's Set-Cookie). The gate
-;;;   and the CSP stay the closures of 0.3.0 here; rpc-backend-htmx#20 moves
-;;;   them into middleware-protocol mixins later, in the same order.
+;;;   is middleware-token-gate's TOKEN-GATE-HANDLER mixin (0.7.0, #20). The CSP
+;;;   stays this app's own layer: since 0.6.0 (#13) each entry may set its own
+;;;   policy, which the layer learns only after the inner request ran, and a
+;;;   fixed-header middleware cannot carry that.
 ;;;
 ;;; Sessions (0.5.0, #19). SESSIONS, the option of MAKE-HTMX-TRANSPORT,
 ;;; MAKE-CANVAS-HTMX-TRANSPORT and HTMX-APP, is:
@@ -226,8 +228,7 @@
 ;;;     (URL-DECODE-PARAMS :lenient t :percent-decode nil);
 ;;;   cookies — the "cookie" request header split the same way with
 ;;;     :delimiter #\;, names trimmed of spaces and tabs;
-;;;   values compared raw (no percent-decoding) and in constant time: one
-;;;     internal function, %TOKEN= (presented secret), which is
+;;;   values compared raw (no percent-decoding) and in constant time:
 ;;;     SECRETS-PROTOCOL:CONSTANT-TIME-EQUAL on the UTF-8 octets of both.
 ;;;   The cookie is VALID when some cookie named TOKEN-NAME has the SESSION
 ;;;   secret as its value. A cookie holding TOKEN is not valid.
@@ -257,10 +258,14 @@
 ;;;    never leave the origin.
 ;;; 2. Otherwise: the cookie is valid → the request goes on (step 2 of HTMX-APP);
 ;;;    else → 403 (HTMX-FORBIDDEN).
-;;; Rules 1 and 2 are the policy-protocol policy %HTMX-TOKEN-GATE (0.6.1, #10):
-;;; its decision says which rule let a request through or refused it. The
-;;; constant-time comparison and the locked use of the bootstrap stay outside
-;;; it; the use is the last step of an exchange the policy permitted.
+;;; Since 0.7.0 (#20) the gate is middleware-token-gate's TOKEN-GATE-HANDLER
+;;; (its file header holds these same rules), built once per HTMX-APP call. Rules
+;;; 1 and 2 are its policy-protocol policy STACK-MIDDLEWARE-TOKEN-GATE:
+;;; TOKEN-GATE-POLICY (here since 0.6.1, #10): its decision says which rule let
+;;; a request through or refused it. The constant-time comparison and the locked
+;;; use of the bootstrap stay outside it; the use is the last step of an
+;;; exchange the policy permitted. This app adds the 403 below and its request
+;;; boundary: an ERROR in the gate step → an error response, never a pass.
 ;;; The 403 is (HTMX-ERROR-RESPONSE transport condition): the error fragment
 ;;; with status 403, so a browser shows it in the error target. It never
 ;;; echoes a value the request sent.
@@ -469,126 +474,18 @@ See the file header (Token gate)."
 ;;; then the gate, then the session layer (%SESSION-LAYER, session.lisp), then
 ;;; HTMX-HANDLE-REQUEST. With none in force the app is 0.2.1's closure itself.
 
-(defstruct (%gate (:constructor %make-gate (session)) (:copier nil) (:predicate nil))
-  ;; One app's token gate state (file header, Token gate: state is per app).
-  (session nil :read-only t)            ; this app's session secret, an HTTP-PROTOCOL:SECRET
-  (used nil)                            ; T once the bootstrap token was exchanged
-  (lock (bt:make-lock "rpc-backend-htmx token gate") :read-only t))
-
-(defun %token= (presented secret)
-  "True when the string PRESENTED is SECRET (a string): SECRETS-PROTOCOL:
-CONSTANT-TIME-EQUAL on their UTF-8 octets."
-  (and (stringp presented)
-       (stringp secret)
-       (handler-case (secrets-protocol:constant-time-equal (%utf8-octets presented)
-                                                           (%utf8-octets secret))
-         ;; Translate only: a presented value that does not encode is not the
-         ;; secret, so the request is refused (403), not failed (500).
-         (stack-encoding:encoding-error () nil))))
-
-(defun %raw-fields (string delimiter)
-  "STRING split by quri into ((name . value) …), raw (no percent-decoding; a
-field without = has the value NIL); () for NIL or \"\"."
-  (if (and (stringp string) (plusp (length string)))
-      (quri:url-decode-params string :delimiter delimiter :lenient t :percent-decode nil)
-      '()))
-
-(defun %location-path-p (path)
-  "True for a path the exchange may redirect to: it starts with / but not with
-// or /\\, and holds no space and no control character (file header, Token gate)."
-  (and (plusp (length path))
-       (char= #\/ (char path 0))
-       (not (and (> (length path) 1) (find (char path 1) "/\\")))
-       (notany (lambda (char) (or (char= char #\Space) (%file-control-char-p char))) path)))
-
-(defun %clean-location (env token-name fields)
-  "The exchange's Location: the path of ENV :REQUEST-URI and the query FIELDS
-other than TOKEN-NAME, raw and in order. NIL when the path could leave the
-origin, or (defence in depth for the Location header) when the URL would hold a
-control character."
-  (let* ((uri (getf env :request-uri))
-         (path (if (stringp uri) (subseq uri 0 (or (position #\? uri) (length uri))) ""))
-         (rest (loop for (name . value) in fields
-                     unless (string= name token-name)
-                       collect (if value (concatenate 'string name "=" value) name)))
-         (location (format nil "~A~@[?~{~A~^&~}~]" path rest)))
-    (and (%location-path-p path)
-         (notany #'%file-control-char-p location)
-         location)))
-
-(defun %session-cookie (token-name gate env)
-  "The exchange's Set-Cookie value: the session secret, host-only, for the run."
-  (let ((scheme (getf env :url-scheme)))
-    (format nil "~A=~A; Path=/; HttpOnly; SameSite=Strict~:[~;; Secure~]"
-            token-name (http-protocol:reveal (%gate-session gate))
-            (and scheme (typep scheme '(or string symbol)) (string-equal scheme "https")))))
-
-(defun %use-bootstrap (gate)
-  "Mark GATE's bootstrap token used, under its lock. → T for the one call that
-did, NIL when it was already used."
-  (bt:with-lock-held ((%gate-lock gate))
-    (if (%gate-used gate)
-        nil
-        (setf (%gate-used gate) t))))
-
-(defun %valid-cookie-p (token-name gate env)
-  "True when some cookie named TOKEN-NAME holds GATE's session secret."
-  (let ((session (http-protocol:reveal (%gate-session gate))))
-    (loop for (name . value) in (%raw-fields (%env-header env "cookie") #\;)
-            thereis (and (string= token-name (string-trim '(#\Space #\Tab) name))
-                         (%token= value session)))))
-
 (defun %forbidden (transport)
   "The gate's 403: the error fragment of HTMX-FORBIDDEN, echoing nothing."
   (htmx-error-response transport (make-condition 'htmx-forbidden)))
 
-(stack-policy:defpolicy %htmx-token-gate
-    (:default (forbid :id "no-session"
-                      :feedback "no token exchange and no valid session cookie"))
-  ;; 1. The exchange outranks the cookie: a failed one is refused, whatever
-  ;; the cookie. A passing one is permitted on the bootstrap's last use.
-  (forbid :id "bad-exchange" :when (and (exchange) (not (exchange-valid)))
-          :feedback "the exchange needs one token field with the token and a safe Location")
-  (permit :id "exchange" :when (exchange-valid) :obligation (:use-bootstrap))
-  ;; 2. Otherwise the session cookie.
-  (permit :id "session-cookie" :when (and (not (exchange)) (valid-cookie))))
+(defclass %htmx-gate (stack-middleware-token-gate:token-gate-handler)
+  ((%htmx-gate-transport :initarg :htmx-gate-transport :reader %htmx-gate-transport))
+  (:documentation "The token gate of an HTMX-APP (file header, Token gate): middleware-token-gate's
+mixin with the transport's 403 and the app's request boundary."))
 
-(defun %token-gate-decision (token token-name state env fields count location)
-  "The policy decision of the token gate for ENV (file header, Token gate)."
-  (stack-policy:evaluate-policy
-   '%htmx-token-gate
-   (list :action "request"
-         :context (cond ((zerop count)
-                         (when (%valid-cookie-p token-name state env)
-                           (list '(valid-cookie))))
-                        ((and (= count 1)
-                              (%token= (cdr (assoc token-name fields :test #'string=))
-                                       (http-protocol:reveal token))
-                              location)
-                         (list '(exchange) '(exchange-valid)))
-                        (t (list '(exchange)))))
-   :obligations '("use-bootstrap")))
-
-(defun %token-gate (transport token token-name state env)
-  "NIL when ENV may go on to HTMX-HANDLE-REQUEST, else the gate's response (a
-303 or a 403). TOKEN the bootstrap SECRET; STATE this app's session secret and
-bootstrap use (file header, Token gate). The decision is %HTMX-TOKEN-GATE's;
-the bootstrap's locked test-and-set stays last."
-  (let* ((fields (%raw-fields (getf env :query-string) #\&))
-         (count (count token-name fields :key #'car :test #'string=))
-         (location (and (plusp count) (%clean-location env token-name fields)))
-         (decision (%token-gate-decision token token-name state env fields count location)))
-    (cond ((not (eq :permit (stack-policy:decision-effect decision)))
-           (%forbidden transport))
-          ((null (stack-policy:decision-obligations decision)) nil)
-          ;; The exchange: only one that passed everything else uses the token.
-          ((%use-bootstrap state)
-           (list 303
-                 (list :location location
-                       :set-cookie (%session-cookie token-name state env)
-                       :cache-control "no-store")
-                 '()))
-          (t (%forbidden transport)))))
+(defmethod stack-middleware-token-gate:token-gate-forbidden ((gate %htmx-gate) request decision)
+  (declare (ignore request decision))
+  (%forbidden (%htmx-gate-transport gate)))
 
 (defun %with-csp (response csp)
   "RESPONSE (a list or a Clack streaming function) with
@@ -612,18 +509,19 @@ the bootstrap's locked test-and-set stays last."
   (lambda (env)
     (htmx-handle-request transport handler stream-handler env)))
 
-(declaim (notinline %gate-response))
-
 (defun %gate-layer (app transport token token-name)
   "APP behind the token gate when TOKEN is in force, else APP itself. Each call
-makes its own state: a session secret from the CSPRNG (no secrets backend →
-SECRETS-PROTOCOL:SECRETS-ERROR here, not at a login) and an unused bootstrap."
+makes its own gate (middleware-token-gate): a session secret from the CSPRNG
+(no secrets backend → SECRETS-PROTOCOL:SECRETS-ERROR here, not at a login) and
+an unused bootstrap."
   (if (null token)
       app
-      (let ((state (%make-gate (http-protocol:make-secret (secrets-protocol:token-urlsafe 32)))))
-        (lambda (env)
-          (or (%gate-response transport token token-name state env)
-              (funcall app env))))))
+      (stack-middleware-clack:clack-app
+       (stack-middleware:make-handler '(%htmx-gate stack-middleware-clack:clack-handler)
+                                      :app app
+                                      :token-gate-token token
+                                      :token-gate-name token-name
+                                      :htmx-gate-transport transport))))
 
 (defvar *%entry-csp* nil
   "Bound by the CSP layer to a fresh (NIL): HTMX-HANDLE-REQUEST stores the
@@ -756,16 +654,15 @@ environment (*HTMX-REQUEST*, a transport's specials), then unwinds."
                                  (return-from ,boundary (%safe-error-response ,tx c)))))
            ,@body)))))
 
-;;; The gate under the request boundary, in its own NOTINLINE function (declaimed
-;;; above %GATE-LAYER): the boundary's value is RETURNED, and the caller's OR
-;;; tests a plain value. Written inline, (or (block … (handler-bind …)) …) is
-;;; the shape ECL 26.5.5 miscompiles (%RUN-CAPTURING-ERROR below), which would
-;;; let a failing gate fall through to the handler.
-(defun %gate-response (transport token token-name state env)
-  "%TOKEN-GATE's answer; an ERROR inside it → an error response, never NIL, so
-the gate fails closed. Nothing escapes the app."
-  (%with-error-response (transport)
-    (%token-gate transport token token-name state env)))
+;;; The gate under the request boundary: an ERROR inside the gate step → an
+;;; error response, never NIL, so the gate fails closed. The boundary's value
+;;; is this method's value; the gate's HANDLE :AROUND tests it in its own OR
+;;; (not the inline (or (block … (handler-bind …)) …) shape ECL 26.5.5
+;;; miscompiles, %RUN-CAPTURING-ERROR below).
+(defmethod stack-middleware-token-gate:token-gate-answer :around ((gate %htmx-gate) request)
+  (declare (ignore request))
+  (%with-error-response ((%htmx-gate-transport gate))
+    (call-next-method)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Request flow

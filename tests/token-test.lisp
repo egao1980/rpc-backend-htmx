@@ -353,3 +353,22 @@
 (deftest jsonrpc-is-not-gated
   (ok (equal "<p>1</p>" (funcall (h:jsonrpc-handler (gated-transport) (gated-handlers))
                                  (m "GATED-CANVAS") (json-object "q" "1")))))
+
+;;; 0.7.0 (#20): the gate is middleware-token-gate's mixin under the app's
+;;; request boundary.
+
+(defvar *break-gate* nil)
+
+(defmethod stack-middleware-token-gate:token-gate-answer :before ((gate h::%htmx-gate) request)
+  (declare (ignore request))
+  (when *break-gate* (error "gate broke")))
+
+(deftest gate-fails-closed
+  (setf *gated-calls* 0)
+  (let* ((c (gated-client))
+         (session (login c)))
+    (let ((*break-gate* t))
+      (ok (= 500 (h:htmx-reply-status (visit c +gated-url+ :headers (cookie session))))
+          "an error in the gate is an error response"))
+    (ok (= 0 *gated-calls*) "never a pass")
+    (ok (= 200 (h:htmx-reply-status (visit c +gated-url+ :headers (cookie session)))))))
