@@ -54,7 +54,9 @@ a browser sent from another origin (0.5.0, #19): 403 before any session is begun
 or any body read. session.lisp, Cross-origin requests. Its report is
 \"htmx error 403: Cross-origin request\"; it never echoes a header value."))
 
-(define-condition htmx-method-not-allowed (htmx-error) ()
+(define-condition htmx-method-not-allowed (htmx-error)
+  ((allow :initarg :allow :initform '(:get :post) :reader htmx-method-not-allowed-allow
+          :documentation "The HTTP methods the resource takes, for the Allow header (0.6.0, #13)."))
   (:default-initargs :status 405 :code rpc-protocol:+invalid-request+
                      :message "Method not allowed (GET or POST)"))
 

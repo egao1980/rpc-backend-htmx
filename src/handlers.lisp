@@ -10,8 +10,8 @@
 ;;;
 ;;; MAKE-HTMX-HANDLERS entries, in order:
 ;;;   SYMBOL                                 → name from the symbol, function = the symbol
-;;;   (SYMBOL &key mode params)              → same, with options
-;;;   (NAME-STRING FUNCTION &key mode params) → explicit name (must contain "::" with
+;;;   (SYMBOL &key mode params methods title csp) → same, with options
+;;;   (NAME-STRING FUNCTION &key …)          → explicit name (must contain "::" with
 ;;;                                            non-empty sides) and a function object
 ;;; A symbol entry is called through the symbol (FUNCALL 'sym), so redefining
 ;;; the function in the image takes effect on the next request (its key set
@@ -20,6 +20,22 @@
 ;;; MODE is one of +HTMX-HANDLER-MODES+, default :CALL-RESPONSE. PARAMS (0.3.0)
 ;;; declares the entry's key set (below). Anything else, a malformed entry or a
 ;;; duplicate name → HTMX-ERROR (status 500).
+;;;
+;;; Entry options (0.6.0, rpc-backend-htmx#13):
+;;;   :METHODS — a non-empty proper list of :GET and :POST (default both). A
+;;;     request with the other one → HTMX-METHOD-NOT-ALLOWED (405, Allow the
+;;;     listed ones), before the body or any param is decoded, nothing called.
+;;;   :TITLE — a string: the full page's title for this entry
+;;;     (HTMX-MESSAGE-TITLE; the canvas transport's PAGE).
+;;;   :CSP — a policy string (that entry's responses get it instead of the
+;;;     app's), or a plist (:directive (source …) …) added to the app's
+;;;     policy: each source appended to that directive once; a directive the
+;;;     policy lacks is added, a *-src one starting from default-src's
+;;;     sources. With no app policy a plist adds nothing. Sources are strings
+;;;     without whitespace, control characters, ";" or ",". The header goes on
+;;;     every response of a request that names the entry, errors and streams
+;;;     included; every other response keeps the app's policy.
+;;;   Anything else → HTMX-ERROR 500 at MAKE-HTMX-HANDLERS.
 ;;;
 ;;; Key sets (0.3.0, rpc-backend-htmx#2 and #3). Each entry accepts a set of
 ;;; request param keys, its KEY SET: T (any key) or a list of keywords
@@ -123,9 +139,13 @@ HTMX-HANDLER-NAMES / HTMX-HANDLER-KEYS."))
 ;;; set: the :PARAMS one when declared, else the derived one together with the
 ;;; function it came from (Key sets, When).
 
-(defstruct (%entry (:constructor %make-entry (name callee mode params-p params))
+(defstruct (%entry (:constructor %make-entry (name callee mode params-p params
+                                               &optional methods title csp))
                    (:copier nil) (:predicate nil))
   (name "" :type string :read-only t)
+  (methods nil :read-only t)            ; 0.6.0 (#13): NIL (GET and POST) or a list of them
+  (title nil :read-only t)              ; NIL or the full page's title
+  (csp nil :read-only t)                ; NIL, a policy string or a source plist
   (callee nil :type (or symbol function) :read-only t) ; the symbol, or a function object
   (mode :call-response :type keyword :read-only t)
   (params-p nil :read-only t)           ; :PARAMS was given
@@ -249,21 +269,62 @@ file header (Accepting a request)."
                                    :message (format nil "Unknown param ~A" refused)))))
   (values))
 
+(defun %methods-option (methods)
+  "An entry's :METHODS → NIL (both) or a fresh list of :GET / :POST, in the order
+given, each once; else HTMX-ERROR 500. File header, Entry options."
+  (unless (and (consp methods) (null (cdr (last methods)))
+               (every (lambda (m) (member m '(:get :post))) methods))
+    (%bad-entry "Handler :methods must be a non-empty list of :get and :post: ~S" methods))
+  (remove-duplicates methods :from-end t))
+
+(defun %csp-source-p (object)
+  "True for one CSP source: a non-empty string with no control character, space,
+semicolon or comma."
+  (and (stringp object) (plusp (length object))
+       (notany (lambda (c) (or (< (char-code c) 33) (= (char-code c) 127) (find c ";,")))
+               object)))
+
+(defun %csp-additions-p (object)
+  "True for a :CSP plist (:directive (source …) …): keyword keys, each value a
+non-empty proper list of sources."
+  (and (consp object) (null (cdr (last object))) (evenp (length object))
+       (loop for (key value) on object by #'cddr
+             always (and (keywordp key)
+                         (consp value) (null (cdr (last value)))
+                         (every #'%csp-source-p value)))))
+
+(defun %entry-csp-option (csp)
+  "An entry's :CSP → a policy string or a fresh source plist; else HTMX-ERROR 500."
+  (cond ((and (stringp csp) (plusp (length csp))
+              (notany (lambda (c) (or (< (char-code c) 32) (= (char-code c) 127))) csp))
+         (copy-seq csp))
+        ((%csp-additions-p csp) (copy-tree csp))
+        (t (%bad-entry "Handler :csp must be a policy string or a plist (:directive (source …)): ~S"
+                       csp))))
+
 (defun %entry-options (options)
-  "(values mode params-option params-p) from an entry's option tail (:mode m
-:params p); MODE defaults to :CALL-RESPONSE."
+  "(values mode params-option params-p methods title csp) from an entry's option
+tail (:mode :params :methods :title :csp); MODE defaults to :CALL-RESPONSE."
   (unless (and (listp options)
                (null (cdr (last options)))
                (evenp (length options))
-               (loop for (key) on options by #'cddr always (member key '(:mode :params))))
-    (%bad-entry "Handler options must be (:mode m :params p): ~S" options))
+               (loop for (key) on options by #'cddr
+                     always (member key '(:mode :params :methods :title :csp))))
+    (%bad-entry "Handler options must be (:mode m :params p :methods ms :title s :csp c): ~S"
+                options))
   (let ((mode (getf options :mode :call-response))
-        (params-p (and (member :params options) t)))
+        (params-p (and (member :params options) t))
+        (title (getf options :title)))
     (unless (member mode +htmx-handler-modes+)
       (%bad-entry "Unknown handler mode ~S (one of ~S)" mode +htmx-handler-modes+))
+    (unless (typep title '(or null string))
+      (%bad-entry "Handler :title must be a string: ~S" title))
     (values mode
             (and params-p (%params-option (getf options :params)))
-            params-p)))
+            params-p
+            (and (member :methods options) (%methods-option (getf options :methods)))
+            (and title (copy-seq title))
+            (and (getf options :csp) (%entry-csp-option (getf options :csp))))))
 
 (defun %derive-key-set (entry function)
   "The key set FUNCTION's reported lambda list gives ENTRY; NIL when not reported."
@@ -304,8 +365,8 @@ MAKE-HTMX-HANDLERS (file header, When)."
                  (%bad-entry "Handler for ~A is not a function: ~S" name fn))
                (values name fn (cddr entry))))
             (t (%bad-entry "Malformed handler entry ~S" entry)))
-    (multiple-value-bind (mode params params-p) (%entry-options options)
-      (let ((parsed (%make-entry name callee mode params-p params)))
+    (multiple-value-bind (mode params params-p methods title csp) (%entry-options options)
+      (let ((parsed (%make-entry name callee mode params-p params methods title csp)))
         (when (and (not params-p) (or (functionp callee) (fboundp callee)))
           (%entry-key-set parsed))
         parsed))))

@@ -149,6 +149,15 @@
 ;;;   Both serve the transport's CSP, token and sessions (they call HTMX-APP
 ;;;   without overrides).
 ;;;
+;;; Stream close event (0.6.0, rpc-backend-htmx#18). MAKE-HTMX-TRANSPORT and
+;;;   MAKE-CANVAS-HTMX-TRANSPORT &key stream-close-event: NIL (default) or an
+;;;   event name ([A-Za-z0-9_.:-]+, else TYPE-ERROR). When set, every stream
+;;;   that ends with the +STREAM-ERROR-EVENT+ event (step 4) also sends that
+;;;   event, data "", right after it, so a live region with (sse-close NAME)
+;;;   closes its EventSource instead of reconnecting into the same error.
+;;;   HTMX-TRANSPORT-STREAM-CLOSE-EVENT → NIL or the name.
+;;;   Per-entry methods and CSP (0.6.0, #13): handlers.lisp, Entry options.
+;;;
 ;;; MAKE-HTMX-TRANSPORT &key prefix max-body-bytes max-params trusted-proxies
 ;;;   error-target error-swap csp token token-name sessions. MAX-PARAMS (0.3.0)
 ;;;   and TRUSTED-PROXIES (0.5.0, #15) go to the codec (codec.lisp, Params and
@@ -321,7 +330,11 @@
                :documentation "Cookie name and one-time URL field of the token gate.")
    (sessions :initarg :sessions :initform nil :reader htmx-transport-sessions
              :documentation "NIL or the STACK-SESSION:SESSION-MANAGER of the transport's
-apps (0.5.0, #19)."))
+apps (0.5.0, #19).")
+   (stream-close-event :initarg :stream-close-event :initform nil
+                       :reader htmx-transport-stream-close-event
+                       :documentation "NIL or the event sent after a stream's error event
+(0.6.0, #18)."))
   (:documentation "htmx server transport: an HTMX-CODEC, error-fragment placement, and
 the app's CSP, token gate and sessions. See the file header."))
 
@@ -390,17 +403,24 @@ header, Sessions."
       (stack-session:make-session-manager)
       sessions))
 
+(defun %stream-close-event-option (name)
+  "STREAM-CLOSE-EVENT (NIL or an SSE event name) → itself; else TYPE-ERROR."
+  (check-type name (or null (satisfies %event-name-p)) "NIL or an event name of [A-Za-z0-9_.:-]")
+  name)
+
 (defun make-htmx-transport (&key (prefix "/") (max-body-bytes +default-max-body-bytes+)
-                              (max-params +default-max-params+) trusted-proxies
+                              (max-params +default-max-params+) trusted-proxies index
                               (error-target +error-fragment-target+)
                               (error-swap +error-fragment-swap+)
                               csp token (token-name +default-token-name+)
-                              sessions)
+                              sessions stream-close-event)
   "An HTMX-TRANSPORT. See the file header (MAKE-HTMX-TRANSPORT)."
   (make-instance 'htmx-transport
                  :codec (make-htmx-codec :prefix prefix :max-body-bytes max-body-bytes
                                          :max-params max-params
-                                         :trusted-proxies trusted-proxies)
+                                         :trusted-proxies trusted-proxies
+                                         :index index)
+                 :stream-close-event (%stream-close-event-option stream-close-event)
                  :error-target error-target
                  :error-swap error-swap
                  :csp (%transport-csp csp)
@@ -578,12 +598,68 @@ SECRETS-PROTOCOL:SECRETS-ERROR here, not at a login) and an unused bootstrap."
           (or (%gate-response transport token token-name state env)
               (funcall app env))))))
 
-(defun %csp-layer (app csp)
-  "APP with CSP added to every response when a policy is in force, else APP itself."
-  (if (null csp)
-      app
-      (lambda (env)
-        (%with-csp (funcall app env) csp))))
+(defvar *%entry-csp* nil
+  "Bound by the CSP layer to a fresh (NIL): HTMX-HANDLE-REQUEST stores the
+request's entry :CSP in its car (0.6.0, #13).")
+
+(defun %split-policy (policy)
+  "POLICY → fresh ((directive source …) …), directive names downcased, in order."
+  (loop for piece in (uiop:split-string policy :separator ";")
+        for words = (remove "" (uiop:split-string piece :separator '(#\Space #\Tab))
+                            :test #'string=)
+        when words
+          collect (cons (string-downcase (first words)) (rest words))))
+
+(defun %entry-policy (base entry)
+  "The policy of a response whose entry has :CSP ENTRY, with BASE the app's (NIL
+or a string). File header, Entry options."
+  (cond ((null entry) base)
+        ((stringp entry) entry)
+        ((null base) nil)                 ; nothing to widen
+        (t
+         (let ((directives (%split-policy base)))
+           (loop for (key sources) on entry by #'cddr
+                 for name = (string-downcase (symbol-name key))
+                 for cell = (assoc name directives :test #'string=)
+                 do (if cell
+                        (setf (cdr cell)
+                              (append (cdr cell)
+                                      (remove-if (lambda (s) (member s (cdr cell) :test #'string=))
+                                                 sources)))
+                        ;; A new fetch directive starts from default-src, which
+                        ;; it replaces for that kind of resource.
+                        (let ((fallback (and (> (length name) 4)
+                                             (string= "-src" name :start2 (- (length name) 4))
+                                             (rest (assoc "default-src" directives
+                                                          :test #'string=)))))
+                          (setf directives
+                                (append directives
+                                        (list (cons name
+                                                    (append fallback
+                                                            (remove-if (lambda (s)
+                                                                         (member s fallback
+                                                                                 :test #'string=))
+                                                                       sources)))))))))
+           (format nil "~{~{~A~^ ~}~^; ~}" directives)))))
+
+(defun %entry-csp-p (handler)
+  "True when HANDLER is a table with some entry declaring :CSP."
+  (and (typep handler 'htmx-handlers)
+       (some #'%entry-csp (%handler-entries handler))
+       t))
+
+(defun %csp-layer (app csp &optional entry-csp-p)
+  "APP with CSP added to every response when a policy is in force, else APP
+itself. ENTRY-CSP-P (0.6.0, #13): some entry has its own :CSP, so each
+response gets %ENTRY-POLICY."
+  (cond (entry-csp-p
+         (lambda (env)
+           (let* ((box (list nil))
+                  (response (let ((*%entry-csp* box)) (funcall app env))))
+             (%with-csp response (%entry-policy csp (car box))))))
+        ((null csp) app)
+        (t (lambda (env)
+             (%with-csp (funcall app env) csp)))))
 
 (defun htmx-app (transport handler &key stream-handler
                                      (csp nil csp-p) (token nil token-p)
@@ -608,7 +684,8 @@ transport's when supplied). See the file header."
     (%csp-layer (%gate-layer (%session-layer (%handler-app transport handler stream-handler)
                                              transport manager (and bootstrap name))
                              transport bootstrap name)
-                policy)))
+                policy
+                (%entry-csp-p handler))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Condition boundaries
@@ -682,6 +759,7 @@ the event stream (:call-stream) and applies the callee's calling convention."
       (htmx-handlers
        (let ((entry (%find-entry handler name)))
          (unless entry (%method-not-found name))
+         (setf (slot-value message 'title) (%entry-title entry))
          (let ((fn (%entry-callee entry))
                (mode (%entry-mode entry)))
            (when (and (eq mode :call-stream) (not streamp))
@@ -706,11 +784,14 @@ the event stream (:call-stream) and applies the callee's calling convention."
 (defun %respond-call (transport thunk message)
   (let ((*htmx-request* message))
     (multiple-value-bind (result headers) (funcall thunk)
-      (let ((nodes (htmx-result-nodes transport result)))
-        (rpc-protocol:encode-response-using-codec
-         (htmx-transport-codec transport)
-         (if (%plain-get-p message) (htmx-full-page transport nodes message) nodes)
-         :headers headers)))))
+      (if (typep result 'htmx-download)
+          ;; 0.6.0 (#12): a file, never HTML and never a full page.
+          (%download-response result headers)
+          (let ((nodes (htmx-result-nodes transport result)))
+            (rpc-protocol:encode-response-using-codec
+             (htmx-transport-codec transport)
+             (if (%plain-get-p message) (htmx-full-page transport nodes message) nodes)
+             :headers headers))))))
 
 (defun %respond-notify (transport thunk message)
   (declare (ignore transport))
@@ -740,11 +821,18 @@ contract boundary; the response is already open)."
   (let ((condition (%run-capturing-error thunk stream)))
     (when (and condition (not (rpc-protocol:rpc-stream-closed-p stream)))
       (handler-case
-          (rpc-protocol:rpc-send
-           stream
-           (stack-sse:make-sse-event
-            :event +stream-error-event+
-            :data (format nil "~{~A~}" (third (%safe-error-response transport condition)))))
+          (progn
+            (rpc-protocol:rpc-send
+             stream
+             (stack-sse:make-sse-event
+              :event +stream-error-event+
+              :data (format nil "~{~A~}" (third (%safe-error-response transport condition)))))
+            ;; 0.6.0 (#18): then the live region's close event, so the
+            ;; browser's EventSource stops instead of reconnecting.
+            (let ((close (htmx-transport-stream-close-event transport)))
+              (when close
+                (rpc-protocol:rpc-send stream (stack-sse:make-sse-event :event close
+                                                                        :data "")))))
         ;; The peer may be gone: nothing escapes the writer.
         (error () nil)))))
 
@@ -763,8 +851,28 @@ own condition boundary."
                   (rpc-protocol:rpc-close stream)))))
            env))
 
+(defun %entry-preflight (codec handler env)
+  "0.6.0 (#13), before anything is decoded: the entry ENV names in a HANDLER
+table stores its :CSP for the CSP layer, and refuses an HTTP method outside
+its :METHODS (HTMX-METHOD-NOT-ALLOWED, Allow those methods)."
+  (when (typep handler 'htmx-handlers)
+    (let* ((name (%env-method-name codec env))
+           (entry (and name (%find-entry handler name))))
+      (when entry
+        (when *%entry-csp*
+          (setf (car *%entry-csp*) (%entry-csp entry)))
+        (let ((methods (%entry-methods entry))
+              (http-method (getf env :request-method)))
+          (when (and methods
+                     (member http-method '(:get :post))
+                     (not (member http-method methods)))
+            (error 'htmx-method-not-allowed
+                   :allow methods
+                   :message (format nil "Method not allowed (~{~A~^ or ~})" methods))))))))
+
 (defmethod htmx-handle-request ((transport htmx-transport) handler stream-handler env)
   (%with-error-response (transport)
+    (%entry-preflight (htmx-transport-codec transport) handler env)
     (let ((message (rpc-protocol:decode-message-using-codec
                     (htmx-transport-codec transport) env)))
       (multiple-value-bind (thunk mode) (%resolve-callee handler stream-handler message)
@@ -805,7 +913,10 @@ own condition boundary."
 
 (defmethod htmx-error-response ((transport htmx-transport) (condition htmx-method-not-allowed))
   (destructuring-bind (status headers body) (call-next-method)
-    (list status (append headers (list :allow "GET, POST")) body)))
+    (list status
+          (append headers
+                  (list :allow (format nil "~{~A~^, ~}" (htmx-method-not-allowed-allow condition))))
+          body)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Event stream
@@ -828,9 +939,13 @@ own condition boundary."
   (or (char<= #\a char #\z) (char<= #\A char #\Z) (char<= #\0 char #\9)
       (member char '(#\_ #\. #\: #\-))))
 
+(defun %event-name-p (name)
+  "True for a string matching [A-Za-z0-9_.:-]+."
+  (and (stringp name) (plusp (length name)) (every #'%event-name-char-p name)))
+
 (defun %event-name (name)
   "NAME when it matches [A-Za-z0-9_.:-]+, else HTMX-ERROR."
-  (unless (and (stringp name) (plusp (length name)) (every #'%event-name-char-p name))
+  (unless (%event-name-p name)
     (error 'htmx-error :message (format nil "Refused SSE event name ~S" name)))
   name)
 
@@ -948,6 +1063,8 @@ HTMX-TOO-MANY-PARAMS. File header, JSONRPC-HANDLER, Keys (1)–(3)."
                                                              :mode :call-response
                                                              :http-method :post)))
             (multiple-value-bind (result headers) (apply (%entry-callee entry) plist)
+              (when (and (typep result 'htmx-download) (not (eq (%entry-mode entry) :notify)))
+                (error 'htmx-error :message "A download has no JSON-RPC form"))
               (if (eq (%entry-mode entry) :notify)
                   ""
                   (format nil "~{~A~}"

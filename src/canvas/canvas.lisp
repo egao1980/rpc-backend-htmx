@@ -18,18 +18,25 @@
 ;;;
 ;;; Methods on CANVAS-HTMX-TRANSPORT:
 ;;;   HTMX-HANDLE-REQUEST :around —
-;;;     a GET whose :path-info starts with the asset prefix is an asset request:
-;;;     the rest is the asset name; known → 200, :content-type
+;;;     a GET or HEAD whose :path-info starts with the asset prefix is an
+;;;     asset request: the rest is the asset name; known → 200, :content-type
 ;;;     (ASSET-CONTENT-TYPE name), body the (ASSET-BYTES name) octet vector itself
 ;;;     (not in a list); unknown → HTMX-ERROR-RESPONSE of an HTMX-ERROR status 404.
+;;;     0.6.0 (#17): a known asset also carries :etag "\"<ASSET-SHA256>\"" and,
+;;;     when the transport's ASSET-CACHE-CONTROL is set, :cache-control. An
+;;;     If-None-Match listing that tag (W/ ignored) or * → 304 with those two
+;;;     headers and no body; HEAD → 200 with :content-type :content-length
+;;;     and those headers, no body. No Range.
 ;;;     Every other request runs the next method with CANVAS:*CANVAS-RESOLVER*
 ;;;     bound to (make-htmx-resolver transport handler) — handler functions,
 ;;;     PAGE and the hx helpers resolve through it. That includes a :call-stream
 ;;;     handler running later inside the streaming response function.
 ;;;   HTMX-RESULT-NODES — the result through CANVAS:RENDER (components, charts,
 ;;;     strings, numbers, nodes, lists), flattened to a fresh list of nodes.
-;;;   HTMX-FULL-PAGE — (CANVAS:PAGE nodes :title (canvas-transport-page-title tx)
-;;;     :keys K :scripts S), the html-document, so a plain browser GET gets a whole page with
+;;;   HTMX-FULL-PAGE — (CANVAS:PAGE nodes :title T :keys K :scripts S), T the
+;;;     entry's :TITLE (HTMX-MESSAGE-TITLE, 0.6.0 #13) or else
+;;;     (canvas-transport-page-title tx); the html-document, so a plain browser
+;;;     GET gets a whole page with
 ;;;     htmx loaded from the asset route; HX requests still get the fragment.
 ;;;     K is NIL unless PAGE-KEYS (below) selects the page; S is NIL unless
 ;;;     PAGE-SCRIPTS (below) does.
@@ -119,6 +126,12 @@
 ;;; events are unchanged, and the session's Set-Cookie sits before the CSP
 ;;; header, which stays last.
 ;;;
+;;; 0.6.0. MAKE-CANVAS-HTMX-TRANSPORT &key … index stream-close-event: the core
+;;; options (codec.lisp, Index route; server.lisp, Stream close event).
+;;; ASSET-CACHE-CONTROL: NIL (default) or a header value without control
+;;; characters, else TYPE-ERROR; read with CANVAS-TRANSPORT-ASSET-CACHE-CONTROL
+;;; (the asset route above, #17).
+;;;
 ;;; Uploads (0.2.0, rpc-backend-htmx#5): the core codec hands a multipart file
 ;;; part to the handler as its STACK-MIME:MIME-ENTITY (codec.lisp), the value
 ;;; canvas-protocol (COERCE-PARAM part :file &key max-size accept multiple)
@@ -132,7 +145,10 @@
    (page-keys :initarg :page-keys :initform nil :reader canvas-transport-page-keys
               :documentation "NIL, T or a list of method-name strings (see the file header).")
    (page-scripts :initarg :page-scripts :initform nil :reader %page-script-rules
-                 :documentation "NIL or a list of (T-or-method-names . script-entries)."))
+                 :documentation "NIL or a list of (T-or-method-names . script-entries).")
+   (asset-cache-control :initarg :asset-cache-control :initform nil
+                        :reader canvas-transport-asset-cache-control
+                        :documentation "NIL or the asset route's Cache-Control (0.6.0, #17)."))
   (:documentation "htmx transport serving canvas functions, pages and canvas assets."))
 
 (defun %page-key-name-p (object)
@@ -233,16 +249,22 @@ rules; a malformed value → TYPE-ERROR, an unknown asset → CANVAS-ASSET-NOT-F
                                      page-keys page-scripts
                                      (csp t) token
                                      (token-name rpc-backend-htmx:+default-token-name+)
-                                     sessions)
+                                     sessions index stream-close-event asset-cache-control)
   "A CANVAS-HTMX-TRANSPORT. See the file header (Page keys, Page scripts, Security,
 Sessions and request context)."
   (check-type asset-prefix (and string (satisfies rpc-backend-htmx::%slash-bounded-p)))
   (check-type page-title string)
+  (check-type asset-cache-control (or null (satisfies rpc-backend-htmx::%header-value-p))
+              "NIL or a Cache-Control value")
   (make-instance 'canvas-htmx-transport
                  :codec (rpc-backend-htmx:make-htmx-codec :prefix prefix
                                                           :max-body-bytes max-body-bytes
                                                           :max-params max-params
-                                                          :trusted-proxies trusted-proxies)
+                                                          :trusted-proxies trusted-proxies
+                                                          :index index)
+                 :stream-close-event (rpc-backend-htmx::%stream-close-event-option
+                                      stream-close-event)
+                 :asset-cache-control asset-cache-control
                  :sessions (rpc-backend-htmx::%sessions-option sessions)
                  :asset-prefix asset-prefix
                  :page-title page-title
@@ -290,11 +312,36 @@ else the canvas-protocol default) limited to HANDLERS."
       (call-next-method)
       nil))
 
-(defun %asset-response (transport name)
+(defun %etag-matches-p (header etag)
+  "True when the If-None-Match HEADER lists ETAG (or is *). Weak comparison
+(RFC 9110 13.1.2): a W/ prefix is ignored."
+  (and (stringp header)
+       (loop for piece in (uiop:split-string header :separator ",")
+             for tag = (string-trim '(#\Space #\Tab) piece)
+             thereis (or (string= tag "*")
+                         (string= etag (if (and (> (length tag) 2) (string= "W/" tag :end2 2))
+                                           (subseq tag 2)
+                                           tag))))))
+
+(defun %asset-response (transport name env)
+  "GET or HEAD of the asset NAME (file header, Asset route)."
   (if (%known-asset-p name)
-      (list 200
-            (list :content-type (canvas:asset-content-type name))
-            (canvas:asset-octets name))
+      (let* ((octets (canvas:asset-octets name))
+             (etag (format nil "\"~A\"" (canvas:asset-sha256 name)))
+             (cache (canvas-transport-asset-cache-control transport))
+             (validators (list* :etag etag (and cache (list :cache-control cache)))))
+        (cond ((%etag-matches-p (rpc-backend-htmx::%env-header env "if-none-match") etag)
+               (list 304 validators '()))
+              ((eq (getf env :request-method) :head)
+               (list 200
+                     (list* :content-type (canvas:asset-content-type name)
+                            :content-length (length octets)
+                            validators)
+                     '()))
+              (t
+               (list 200
+                     (list* :content-type (canvas:asset-content-type name) validators)
+                     octets))))
       (rpc-backend-htmx:htmx-error-response
        transport
        (make-condition 'rpc-backend-htmx:htmx-error :status 404 :message "Asset not found"))))
@@ -305,9 +352,9 @@ else the canvas-protocol default) limited to HANDLERS."
   (rpc-backend-htmx::%with-error-response (transport)
     (let ((path (getf env :path-info))
           (asset-prefix (canvas-transport-asset-prefix transport)))
-      (if (and (eq (getf env :request-method) :get)
+      (if (and (member (getf env :request-method) '(:get :head))
                (rpc-backend-htmx::%prefixp asset-prefix path))
-          (%asset-response transport (subseq path (length asset-prefix)))
+          (%asset-response transport (subseq path (length asset-prefix)) env)
           (let* ((resolver (make-htmx-resolver transport handler))
                  (response (let ((canvas:*canvas-resolver* resolver))
                              (call-next-method))))
@@ -328,7 +375,8 @@ else the canvas-protocol default) limited to HANDLERS."
     (flatten (canvas:render result))))
 
 (defmethod rpc-backend-htmx:htmx-full-page ((transport canvas-htmx-transport) nodes message)
-  (canvas:page nodes :title (canvas-transport-page-title transport)
+  (canvas:page nodes :title (or (rpc-backend-htmx:htmx-message-title message)
+                                (canvas-transport-page-title transport))
                      :keys (and (canvas-transport-page-keys transport)
                                 (%page-keys-p transport message)
                                 t)

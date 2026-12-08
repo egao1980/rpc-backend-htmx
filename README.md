@@ -48,7 +48,25 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 
 A session needs a secrets backend (ids) and a json-protocol backend (the stored record), e.g. crypto-backend-ironclad and json-backend-jzon; `htmx-app` checks both when sessions are on.
 
-Design: [cl-stack/docs/capabilities/canvas.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/canvas.md) § H4h-1b and H4h-2. 0.2.0 implements #5 (uploads) and #6 (page keys, `make-canvas-htmx-transport :page-keys`); 0.3.0 #2, #3 and #4; 0.4.0 canvas-protocol#15 (app assets, page scripts); 0.5.0 #19 and #15. The exact rules are the file headers in `src/`.
+0.6.0: request and response options.
+
+| Feature | API | State |
+|---------|-----|-------|
+| Index route (#14) | `:index` (a handler symbol or `"PKG::NAME"`) on `make-htmx-transport`, `make-canvas-htmx-transport`, `make-htmx-codec`: a GET for exactly the prefix calls it, the query string as params | implemented |
+| Downloads (#12) | a `:call-response` handler returns `(make-htmx-download octets :content-type … :filename … :cache-control …)`: 200, the octets, `Content-Disposition: attachment` through mime-protocol (`filename*` when not ASCII), `Cache-Control: no-store` by default; never a full page; CSP and token gate as usual | implemented |
+| Per-entry options (#13) | handler entries take `:methods (:post)` (else 405 with `Allow`, before anything is decoded), `:title "…"` (canvas full page), `:csp` (a policy string, or `(:script-src ("'wasm-unsafe-eval'"))` added to the app's policy for that entry's responses only) | implemented |
+| Stream close event (#18) | `:stream-close-event "done"` on both transports: after a stream's `canvas-error` event the server sends that event too, so a live region with `sse-close "done"` stops reconnecting | implemented |
+| Asset validators (#17) | the canvas asset route sends `ETag` (the asset's SHA-256), answers `If-None-Match` with 304 and `HEAD` with headers only; `:asset-cache-control` sets `Cache-Control`. No `Range` yet | implemented |
+| Query decoding (#27) | query strings and urlencoded bodies go through http-server-protocol `query-params`; quri stays only for raw splitting in the token gate and the test client's URL parsing | implemented |
+
+```lisp
+(h:make-htmx-handlers
+ '(create-job :methods (:post))
+ '(editor :title "Editor" :csp (:script-src ("'wasm-unsafe-eval'")))
+ 'export-csv)                           ; returns (h:make-htmx-download …)
+```
+
+Design: [cl-stack/docs/capabilities/canvas.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/canvas.md) § H4h-1b and H4h-2. 0.2.0 implements #5 (uploads) and #6 (page keys, `make-canvas-htmx-transport :page-keys`); 0.3.0 #2, #3 and #4; 0.4.0 canvas-protocol#15 (app assets, page scripts); 0.5.0 #19 and #15; 0.6.0 #12, #13, #14, #17, #18, #27. The exact rules are the file headers in `src/`.
 
 ```sh
 cl-repo test --system rpc-backend-htmx

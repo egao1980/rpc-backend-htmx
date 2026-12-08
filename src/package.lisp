@@ -7,7 +7,7 @@
    #:htmx-bad-request
    #:htmx-unknown-param #:htmx-unknown-param-name
    #:htmx-forbidden
-   #:htmx-method-not-allowed
+   #:htmx-method-not-allowed #:htmx-method-not-allowed-allow
    #:htmx-not-acceptable
    #:htmx-body-too-large #:htmx-body-limit #:htmx-body-size
    #:htmx-too-many-params #:htmx-params-limit
@@ -19,17 +19,20 @@
    #:htmx-method-name #:+htmx-handler-modes+
    ;; codec
    #:htmx-codec #:make-htmx-codec #:htmx-codec-prefix #:htmx-codec-max-body-bytes
-   #:htmx-codec-max-params #:htmx-codec-trusted-proxies
+   #:htmx-codec-max-params #:htmx-codec-trusted-proxies #:htmx-codec-index
    #:+default-max-body-bytes+ #:+default-max-params+ #:+request-metadata-headers+
    #:htmx-message #:htmx-message-method #:htmx-message-params #:htmx-message-metadata
    #:htmx-message-mode #:htmx-message-http-method #:htmx-message-unmapped-names
-   #:htmx-message-client-address #:htmx-message-session
+   #:htmx-message-client-address #:htmx-message-session #:htmx-message-title
    #:+error-fragment-target+ #:+error-fragment-swap+
    ;; server transport
    #:htmx-transport #:make-htmx-transport #:htmx-transport-codec #:htmx-transport-prefix
    #:htmx-transport-error-target #:htmx-transport-error-swap
    #:htmx-transport-csp #:htmx-transport-token #:htmx-transport-token-name
-   #:htmx-transport-sessions
+   #:htmx-transport-sessions #:htmx-transport-stream-close-event
+   ;; downloads (0.6.0, #12)
+   #:htmx-download #:make-htmx-download #:htmx-download-octets
+   #:htmx-download-content-type #:htmx-download-filename #:htmx-download-cache-control
    #:+default-csp+ #:+default-token-name+ #:htmx-token-url
    ;; sessions (0.5.0, #19): the request's session, for handlers
    #:htmx-session #:htmx-session-value #:htmx-session-regenerate #:htmx-session-end

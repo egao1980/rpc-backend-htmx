@@ -169,8 +169,7 @@ handler does not take (rpc-backend-htmx#2); 0.2.1 had (stream &key)."
 (defclass fake-server (http-server-protocol:http-server) ())
 
 (defmethod http-server-protocol:backend-make-server
-    ((backend fake-server-backend) &key host port app ssl-cert ssl-key backlog)
-  (declare (ignore ssl-cert ssl-key backlog))
+    ((backend fake-server-backend) &key host port app &allow-other-keys)
   (make-instance 'fake-server :host host :port port :app app))
 
 (defmethod http-server-protocol:start ((server fake-server) &key background)
