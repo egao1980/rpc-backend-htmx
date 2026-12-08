@@ -284,19 +284,16 @@ CLIENT's jar, ENV the request's (file header, Cookie jar, step 3)."
 
 (defun %request-url (client url http-method hx-request target trigger trigger-name
                      current-url boosted accept headers)
-  ;; The path is percent-decoded the way Clack hands :PATH-INFO to an app.
-  ;; quri:url-decode also maps + to a space; canvas path-resolver
-  ;; percent-encodes everything outside the unreserved set, so a resolver URL
-  ;; never carries a literal + in its path.
+  ;; The path is percent-decoded (encoding-protocol, UTF-8; + stays +) the way
+  ;; Clack hands :PATH-INFO to an app. quri only splits the URL (0.6.0, #27).
   (let* ((uri (quri:uri url))
          (raw-path (or (quri:uri-path uri) "/"))
          (query (quri:uri-query uri))
          (codec (htmx-client-codec client))
-         (path-info (handler-case (%latin1-to-utf8 (quri:url-decode raw-path :encoding :latin-1))
-                      (quri:uri-error ()
-                        (error 'htmx-bad-request :message "Malformed URL path"))
+         (path-info (handler-case (stack-encoding:percent-decode raw-path)
+                      ;; Translate only: a bad escape or bad UTF-8 in the URL.
                       (stack-encoding:encoding-error ()
-                        (error 'htmx-bad-request :message "Invalid UTF-8 in URL path")))))
+                        (error 'htmx-bad-request :message "Malformed URL path")))))
     (htmx-request-env
      client
      (%encode-env codec http-method path-info query nil nil

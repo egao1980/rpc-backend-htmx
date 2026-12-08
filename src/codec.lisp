@@ -13,9 +13,12 @@
 ;;;   whose message is "Method not found: <rest>" (the server escapes it).
 ;;; - Params: ENV :QUERY-STRING (raw) first, then for POST the body, decoded as
 ;;;   application/x-www-form-urlencoded ("+" → space, UTF-8 percent-escapes) or
-;;;   multipart/form-data (the part rules below). Decode with the stack: quri
-;;;   for urlencoded, mime-protocol (PARSE-MIME, media types, dispositions) for
-;;;   multipart, encoding-protocol for UTF-8. No private parsers.
+;;;   multipart/form-data (the part rules below). Decode with the stack:
+;;;   http-server-protocol QUERY-PARAMS for the query and urlencoded bodies
+;;;   (0.6.0, #27; a body is read as Latin-1 first, so a raw non-ASCII octet is
+;;;   a 400 like a bad escape), mime-protocol (PARSE-MIME, media types,
+;;;   dispositions) for multipart, encoding-protocol for UTF-8. No private
+;;;   parsers.
 ;;;   An empty POST body needs no content type; a non-empty body of any other
 ;;;   type → HTMX-UNSUPPORTED-MEDIA-TYPE. Malformed input → HTMX-BAD-REQUEST.
 ;;;   Result: a plist keyword → value. Empty names dropped; first-occurrence
@@ -107,6 +110,14 @@
 ;;; - Session (0.5.0, #19): HTMX-MESSAGE-SESSION is (STACK-SESSION:ENV-SESSION
 ;;;   env), the session S0b's SESSION-HANDLER put under :SESSION, or NIL (no
 ;;;   session layer: server.lisp and session.lisp).
+;;;
+;;; Index route (0.6.0, rpc-backend-htmx#14). MAKE-HTMX-CODEC &key index (and
+;;; MAKE-HTMX-TRANSPORT, MAKE-CANVAS-HTMX-TRANSPORT): NIL (default), a method
+;;; symbol or a "PKG::NAME" string, else TYPE-ERROR. A GET whose :PATH-INFO is
+;;; exactly the prefix calls that method (the query string as its params), as
+;;; if the path named it; without :INDEX, or for any other HTTP method, that
+;;; path is a 404 as before. HTMX-CODEC-INDEX → NIL or the method-name string.
+;;; The handler table still decides: an index not in it is a 404.
 ;;;
 ;;; Client address (0.5.0, rpc-backend-htmx#15). HTMX-MESSAGE-CLIENT-ADDRESS is
 ;;; the address of the client that sent the request, for a per-client limit
@@ -225,6 +236,19 @@
 ;;; starting with "HX-" (case-insensitive) or a value that is not a string or
 ;;; contains CR or LF → HTMX-ERROR (500).
 ;;;
+;;; Downloads (0.6.0, rpc-backend-htmx#12). (MAKE-HTMX-DOWNLOAD octets &key
+;;; (content-type "application/octet-stream") filename (cache-control
+;;; "no-store")) → an HTMX-DOWNLOAD. OCTETS a vector of (unsigned-byte 8) or a
+;;; string (sent as UTF-8); CONTENT-TYPE a media type; FILENAME NIL or a
+;;; non-empty string without control characters; CACHE-CONTROL NIL (no header)
+;;; or a header value. Else TYPE-ERROR. A :call-response handler that returns
+;;; one (GET or POST, HX request or not) gets 200 with headers :content-type,
+;;; :content-disposition (mime-protocol FORMAT-CONTENT-DISPOSITION of
+;;; "attachment" with the filename: quoted as needed, filename* when not
+;;; ASCII), :cache-control, then the handler's HX headers, and the octets as
+;;; the body. Never HTML, never HTMX-FULL-PAGE. The app's CSP and token gate
+;;; apply as for every response. JSONRPC-HANDLER refuses it (HTMX-ERROR 500).
+;;;
 ;;; ENCODE-ERROR-RESPONSE-USING-CODEC (codec code message &key id data target swap)
 ;;; → (status clack-headers (fragment)). STATUS: CODE itself when 100..599, else
 ;;; -32601 → 404, -32602 → 422, -32600 / -32700 → 400, anything else 500.
@@ -269,7 +293,10 @@ appends Last-Event-ID (file header, Metadata).")
 HTMX-CODEC-TRUSTED-PROXIES.")
    (trusted-networks :initarg :trusted-networks :initform nil
                      :reader %codec-trusted-networks
-                     :documentation "The STACK-IP:IP-NETWORK of each trusted proxy string."))
+                     :documentation "The STACK-IP:IP-NETWORK of each trusted proxy string.")
+   (index :initarg :index :initform nil :reader htmx-codec-index
+          :documentation "NIL or the method name a GET for exactly the prefix calls
+(0.6.0, #14). File header, Index route."))
   (:documentation "htmx requests ↔ rpc messages; fragments ↔ responses."))
 
 (defun %trusted-proxy-string-p (object)
@@ -292,11 +319,28 @@ TYPE-ERROR (CHECK-TYPE). File header, Client address."
               "NIL or a non-empty proper list of IP address or CIDR network strings")
   trusted-proxies)
 
+(defun %index-name-p (object)
+  "True for an :INDEX value: a method symbol or a \"PKG::NAME\" string."
+  (typecase object
+    (string (%method-name-p object))
+    (symbol (%method-symbol-p object))
+    (t nil)))
+
+(defun %index-option (index)
+  "INDEX (NIL, a method symbol or a \"PKG::NAME\" string) → NIL or a fresh
+method-name string; else TYPE-ERROR. File header, Index route."
+  (check-type index (or null (satisfies %index-name-p))
+              "NIL, a method symbol or a \"PKG::NAME\" string")
+  (cond ((null index) nil)
+        ((stringp index) (copy-seq index))
+        (t (htmx-method-name index))))
+
 (defun make-htmx-codec (&key (prefix "/") (max-body-bytes +default-max-body-bytes+)
-                          (max-params +default-max-params+) trusted-proxies)
+                          (max-params +default-max-params+) trusted-proxies index)
   "PREFIX a string starting and ending with /; MAX-BODY-BYTES and MAX-PARAMS
 non-negative integers; TRUSTED-PROXIES NIL or a list of address / CIDR strings
-(file header, Client address). Else TYPE-ERROR."
+(file header, Client address); INDEX NIL or a method (file header, Index route).
+Else TYPE-ERROR."
   (check-type prefix (and string (satisfies %slash-bounded-p)))
   (check-type max-body-bytes (integer 0))
   (check-type max-params (integer 0))
@@ -304,7 +348,8 @@ non-negative integers; TRUSTED-PROXIES NIL or a list of address / CIDR strings
     (make-instance 'htmx-codec :prefix prefix :max-body-bytes max-body-bytes
                                :max-params max-params
                                :trusted-proxies proxies
-                               :trusted-networks (mapcar #'stack-ip:parse-network proxies))))
+                               :trusted-networks (mapcar #'stack-ip:parse-network proxies)
+                               :index (%index-option index))))
 
 (defun htmx-codec-trusted-proxies (codec)
   "NIL or a fresh list of CODEC's trusted-proxy strings, as given (file header,
@@ -339,7 +384,10 @@ in wire order. See the file header (Params).")
 the file header (Client address).")
    (session :initarg :session :initform nil :reader htmx-message-session
             :documentation "The request's STACK-SESSION:SESSION, or NIL when no session
-layer ran (0.5.0, #19). Handlers use HTMX-SESSION (session.lisp)."))
+layer ran (0.5.0, #19). Handlers use HTMX-SESSION (session.lisp).")
+   (title :initarg :title :initform nil :reader htmx-message-title
+          :documentation "The handler-table entry's :TITLE, or NIL (0.6.0, #13); set
+when the server picks the entry."))
   (:documentation "One decoded htmx request."))
 
 
@@ -412,29 +460,23 @@ READ-SEQUENCE, and more than LIMIT signals HTMX-BODY-TOO-LARGE (:size NIL)."
 ;;; Params: urlencoded (quri), multipart (mime-protocol), UTF-8 (encoding-protocol)
 ;;; ---------------------------------------------------------------------------
 
-(defun %latin1-to-utf8 (string)
-  "STRING holds one octet per character (quri decoded it as Latin-1) → UTF-8 text."
-  (%utf8-string (stack-encoding:encode-to-octets string :encoding :latin-1)))
-
-(defun %form-pairs (octets)
-  "application/x-www-form-urlencoded OCTETS → ((name . value) …) in wire order.
-quri splits the fields without decoding; each piece is then percent-decoded
-strictly (octet-transparent, as Latin-1) and read as UTF-8 by encoding-protocol.
-Empty names are dropped; a field without = has the value \"\"."
-  (handler-case
-      (loop for (key . value) in (quri:url-decode-params (%octets octets)
-                                                         :lenient t :percent-decode nil)
-            for name = (%latin1-to-utf8 (quri:url-decode (%octets key) :encoding :latin-1))
-            unless (zerop (length name))
-              collect (cons name
-                            (if value
-                                (%latin1-to-utf8 (quri:url-decode (%octets value)
-                                                                  :encoding :latin-1))
-                                "")))
-    (quri:uri-error ()
-      (error 'htmx-bad-request :message "Malformed urlencoded data"))
-    (stack-encoding:encoding-error ()
-      (error 'htmx-bad-request :message "Invalid UTF-8 in urlencoded data"))))
+(defun %form-pairs (form)
+  "application/x-www-form-urlencoded FORM (a query string, or body octets) →
+((name . value) …) in wire order. http-server-protocol's QUERY-PARAMS splits
+on &, maps + to a space and percent-decodes as UTF-8 (0.6.0, #27). Body
+octets are read as Latin-1 first (one character per octet), so a raw
+non-ASCII octet is refused like a bad escape. Empty names are dropped; a field
+without = has the value \"\"."
+  (let ((string (if (stringp form)
+                    form
+                    (stack-encoding:decode-octets form :encoding :latin-1))))
+    (handler-case
+        (loop for (name . value) in (stack-http-server:query-params string)
+              unless (zerop (length name))
+                collect (cons name value))
+      ;; Translate only: a bad escape or bad UTF-8 is the client's → 400.
+      (stack-http-server:bad-query-string ()
+        (error 'htmx-bad-request :message "Malformed urlencoded data")))))
 
 (defun %file-part-pairs (name part)
   "The pairs a file PART (its disposition has a filename parameter) named NAME
@@ -643,18 +685,32 @@ File header, Client address (steps 1 to 4)."
         ;; not read.
         address)))
 
+(defun %env-method-name (codec env)
+  "(values NAME REST): NAME the method name ENV's path calls under CODEC, or
+NIL; REST what follows the prefix (NIL outside it). The bare prefix calls the
+index method on a GET (file header, Index route). Reads only :PATH-INFO and
+:REQUEST-METHOD: nothing is decoded."
+  (let* ((prefix (htmx-codec-prefix codec))
+         (path (or (getf env :path-info) ""))
+         (rest (if (%prefixp prefix path) (subseq path (length prefix)) nil)))
+    (values (cond ((null rest) nil)
+                  ((%method-name-p rest) rest)
+                  ((and (zerop (length rest))
+                        (eq (getf env :request-method) :get))
+                   (htmx-codec-index codec))
+                  (t nil))
+            (or rest path))))
+
 (defmethod rpc-protocol:decode-message-using-codec ((codec htmx-codec) env)
   (let ((http-method (getf env :request-method)))
     (unless (member http-method '(:get :post))
       (error 'htmx-method-not-allowed))
-    (let* ((prefix (htmx-codec-prefix codec))
-           (path (or (getf env :path-info) ""))
-           (rest (if (%prefixp prefix path) (subseq path (length prefix)) nil)))
-      (unless (and rest (%method-name-p rest))
-        (%method-not-found (or rest path)))
+    (multiple-value-bind (rest unmatched) (%env-method-name codec env)
+      (unless rest
+        (%method-not-found unmatched))
       (let* ((query (getf env :query-string))
              (pairs (if (and query (plusp (length query)))
-                        (%form-pairs (%utf8-octets query))
+                        (%form-pairs query)
                         '())))
         (when (eq http-method :post)
           (let ((body (%read-request-body env (htmx-codec-max-body-bytes codec))))
@@ -699,10 +755,10 @@ File header, Client address (steps 1 to 4)."
   (let* ((sep (search "::" method))
          (encoded (if sep
                       (concatenate 'string
-                                   (quri:url-encode (subseq method 0 sep))
+                                   (stack-encoding:percent-encode (subseq method 0 sep))
                                    "::"
-                                   (quri:url-encode (subseq method (+ sep 2))))
-                      (quri:url-encode method))))
+                                   (stack-encoding:percent-encode (subseq method (+ sep 2))))
+                      (stack-encoding:percent-encode method))))
     (concatenate 'string prefix encoded (if query (concatenate 'string "?" query) ""))))
 
 (defun %encode-env (codec http-method path-info query body content-type metadata headers
@@ -948,6 +1004,64 @@ Anything else → HTMX-ERROR (500)."
     (list status
           (list* :content-type "text/html; charset=utf-8" header-plist)
           (list (%html-string result)))))
+
+;;; Downloads (0.6.0, #12): file header, Downloads.
+
+(defclass htmx-download ()
+  ((octets :initarg :octets :reader htmx-download-octets)
+   (content-type :initarg :content-type :reader htmx-download-content-type)
+   (filename :initarg :filename :initform nil :reader htmx-download-filename)
+   (cache-control :initarg :cache-control :initform nil :reader htmx-download-cache-control)
+   (disposition :initarg :disposition :reader %download-disposition
+                :documentation "The Content-Disposition value, formatted once."))
+  (:documentation "A file a :call-response handler returns: sent as is, never as HTML."))
+
+(defun %header-value-p (object)
+  "True for a non-empty string holding no control character."
+  (and (stringp object) (plusp (length object))
+       (notany #'%file-control-char-p object)))
+
+(defun %media-type-string-p (object)
+  "True for a header-safe string STACK-MIME:PARSE-MEDIA-TYPE reads."
+  (and (%header-value-p object)
+       ;; Translate only: what mime-protocol cannot read is not a media type.
+       (handler-case (and (stack-mime:parse-media-type object) t)
+         (stack-mime:mime-error () nil))))
+
+(defun %attachment-disposition (filename)
+  "Content-Disposition for a download: attachment, FILENAME quoted (or written
+as filename* when not ASCII) by mime-protocol."
+  (stack-mime:format-content-disposition
+   (stack-mime:make-content-disposition
+    "attachment" (and filename (list (cons "filename" filename))))))
+
+(defun make-htmx-download (octets &key (content-type "application/octet-stream")
+                                       filename (cache-control "no-store"))
+  "A download for a :call-response handler to return (file header, Downloads).
+OCTETS a vector of (unsigned-byte 8) or a string (sent as UTF-8); CONTENT-TYPE a
+media type; FILENAME NIL or a non-empty string; CACHE-CONTROL NIL or a header
+value. Else TYPE-ERROR (a filename mime-protocol cannot write: its MIME-ERROR)."
+  (check-type octets (or string (vector (unsigned-byte 8))))
+  (check-type content-type (satisfies %media-type-string-p) "a media type string")
+  (check-type filename (or null (satisfies %header-value-p)) "NIL or a non-empty filename")
+  (check-type cache-control (or null (satisfies %header-value-p)) "NIL or a header value")
+  (make-instance 'htmx-download
+                 :octets (if (stringp octets) (%utf8-octets octets) (%octets octets))
+                 :content-type content-type
+                 :filename filename
+                 :cache-control cache-control
+                 :disposition (%attachment-disposition filename)))
+
+(defun %download-response (download headers)
+  "200 for DOWNLOAD: its octets, Content-Type, Content-Disposition and
+Cache-Control, then the handler's HX HEADERS (refused as for any response)."
+  (list 200
+        (append (list :content-type (htmx-download-content-type download)
+                      :content-disposition (%download-disposition download))
+                (let ((cache (htmx-download-cache-control download)))
+                  (and cache (list :cache-control cache)))
+                (%hx-header-plist headers))
+        (htmx-download-octets download)))
 
 (defun %error-status (code)
   (cond ((and (integerp code) (<= 100 code 599)) code)

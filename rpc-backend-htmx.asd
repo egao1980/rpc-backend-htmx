@@ -1,16 +1,16 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.5.1"
+  :version "0.6.0"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "egao1980"
   :license "MIT"
   :depends-on ((:version "rpc-protocol" "0.2.0")
-               (:version "http-server-protocol" "0.1.0")
+               (:version "http-server-protocol" "0.6.0")
                (:version "http-protocol" "0.4.1")
                (:version "sse-protocol" "0.1.1")
                (:version "sse-backend-clack" "0.1.1")
                (:version "html-protocol" "0.1.1")
                (:version "mime-protocol" "0.3.1")
-               (:version "encoding-protocol" "0.2.0")
+               (:version "encoding-protocol" "0.3.0")
                (:version "secrets-protocol" "0.1.3")
                ;; 0.5.0 (#19, #15): sessions through S0b's SESSION-HANDLER,
                ;; the trusted-proxy networks, the test client's cookie jar.
@@ -35,7 +35,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.5.1"
+  :version "0.6.0"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "egao1980"
   :license "MIT"
@@ -47,7 +47,7 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.5.1"
+  :version "0.6.0"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
@@ -87,7 +87,9 @@
                (:file "session-test")
                (:file "session-gate-test")
                (:file "session-stream-test")
-               (:file "cross-origin-test"))
+               (:file "cross-origin-test")
+               ;; 0.6.0 (#14 #18 #12 #13 #17 #27)
+               (:file "options-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
