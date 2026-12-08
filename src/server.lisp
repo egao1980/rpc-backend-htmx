@@ -257,6 +257,10 @@
 ;;;    never leave the origin.
 ;;; 2. Otherwise: the cookie is valid → the request goes on (step 2 of HTMX-APP);
 ;;;    else → 403 (HTMX-FORBIDDEN).
+;;; Rules 1 and 2 are the policy-protocol policy %HTMX-TOKEN-GATE (0.6.1, #10):
+;;; its decision says which rule let a request through or refused it. The
+;;; constant-time comparison and the locked use of the bootstrap stay outside
+;;; it; the use is the last step of an exchange the policy permitted.
 ;;; The 403 is (HTMX-ERROR-RESPONSE transport condition): the error fragment
 ;;; with status 403, so a browser shows it in the error target. It never
 ;;; echoes a value the request sent.
@@ -538,29 +542,52 @@ did, NIL when it was already used."
   "The gate's 403: the error fragment of HTMX-FORBIDDEN, echoing nothing."
   (htmx-error-response transport (make-condition 'htmx-forbidden)))
 
+(stack-policy:defpolicy %htmx-token-gate
+    (:default (forbid :id "no-session"
+                      :feedback "no token exchange and no valid session cookie"))
+  ;; 1. The exchange outranks the cookie: a failed one is refused, whatever
+  ;; the cookie. A passing one is permitted on the bootstrap's last use.
+  (forbid :id "bad-exchange" :when (and (exchange) (not (exchange-valid)))
+          :feedback "the exchange needs one token field with the token and a safe Location")
+  (permit :id "exchange" :when (exchange-valid) :obligation (:use-bootstrap))
+  ;; 2. Otherwise the session cookie.
+  (permit :id "session-cookie" :when (and (not (exchange)) (valid-cookie))))
+
+(defun %token-gate-decision (token token-name state env fields count location)
+  "The policy decision of the token gate for ENV (file header, Token gate)."
+  (stack-policy:evaluate-policy
+   '%htmx-token-gate
+   (list :action "request"
+         :context (cond ((zerop count)
+                         (when (%valid-cookie-p token-name state env)
+                           (list '(valid-cookie))))
+                        ((and (= count 1)
+                              (%token= (cdr (assoc token-name fields :test #'string=))
+                                       (http-protocol:reveal token))
+                              location)
+                         (list '(exchange) '(exchange-valid)))
+                        (t (list '(exchange)))))
+   :obligations '("use-bootstrap")))
+
 (defun %token-gate (transport token token-name state env)
   "NIL when ENV may go on to HTMX-HANDLE-REQUEST, else the gate's response (a
 303 or a 403). TOKEN the bootstrap SECRET; STATE this app's session secret and
-bootstrap use (file header, Token gate)."
+bootstrap use (file header, Token gate). The decision is %HTMX-TOKEN-GATE's;
+the bootstrap's locked test-and-set stays last."
   (let* ((fields (%raw-fields (getf env :query-string) #\&))
-         (count (count token-name fields :key #'car :test #'string=)))
-    (cond ((plusp count)
-           ;; 1. The exchange; a valid cookie never rescues a failed one.
-           (let ((location (%clean-location env token-name fields)))
-             (if (and (= count 1)
-                      (%token= (cdr (assoc token-name fields :test #'string=))
-                               (http-protocol:reveal token))
-                      location
-                      ;; Last: only an exchange that passed everything else uses the token.
-                      (%use-bootstrap state))
-                 (list 303
-                       (list :location location
-                             :set-cookie (%session-cookie token-name state env)
-                             :cache-control "no-store")
-                       '())
-                 (%forbidden transport))))
-          ;; 2. Otherwise the session cookie.
-          ((%valid-cookie-p token-name state env) nil)
+         (count (count token-name fields :key #'car :test #'string=))
+         (location (and (plusp count) (%clean-location env token-name fields)))
+         (decision (%token-gate-decision token token-name state env fields count location)))
+    (cond ((not (eq :permit (stack-policy:decision-effect decision)))
+           (%forbidden transport))
+          ((null (stack-policy:decision-obligations decision)) nil)
+          ;; The exchange: only one that passed everything else uses the token.
+          ((%use-bootstrap state)
+           (list 303
+                 (list :location location
+                       :set-cookie (%session-cookie token-name state env)
+                       :cache-control "no-store")
+                 '()))
           (t (%forbidden transport)))))
 
 (defun %with-csp (response csp)

@@ -111,11 +111,11 @@
 ;;;   trusted-origin list; a later minor, as Go's AddTrustedOrigin). With
 ;;;   sessions off it never runs: 0.4.0 behaviour. The token gate needs no such
 ;;;   check: its cookie is SameSite=Strict.
-;;;   The decision is ONE pure function of the four facts,
+;;;   The decision is a policy-protocol policy (0.6.1, #21) over facts made from
+;;;   the four values,
 ;;;     (%CROSS-ORIGIN-VERDICT &key method fetch-site origin host) → :ALLOW | :REFUSE
-;;;   (METHOD the keyword, the other three the header strings or NIL), isolated
-;;;   so it can move to policy-protocol as it stands (rules-and-logic;
-;;;   rpc-backend-htmx#21, label logic-migration).
+;;;   (METHOD the keyword, the other three the header strings or NIL); its second
+;;;   value is the policy decision, whose rule and trace say why it refused.
 ;;;
 ;;; Handler access (0.5.0, locked). A handler reads and writes the visitor's
 ;;; session through the request it handles (*HTMX-REQUEST*): thin accessors
@@ -170,23 +170,44 @@
 ;;; Cross-origin requests
 ;;; ---------------------------------------------------------------------------
 
+(stack-policy:defpolicy %htmx-cross-origin (:default :permit)
+  ;; The header's rules 2 and 4 as forbids; rules 1 and 3 are the default.
+  ;; The facts (%CROSS-ORIGIN-FACTS) make the forbids exclusive, so their
+  ;; order in the header is kept.
+  (forbid :id "fetch-site-not-same-origin"
+          :when (and (unsafe-method) (fetch-site) (not (fetch-site-trusted)))
+          :feedback "Sec-Fetch-Site is neither same-origin nor none")
+  (forbid :id "origin-not-host"
+          :when (and (unsafe-method) (not (fetch-site)) (origin) (not (origin-host-matches)))
+          :feedback "no Sec-Fetch-Site, and the Origin's host is not the Host header"))
+
+(defun %cross-origin-facts (method fetch-site origin host)
+  "The policy's context facts for one request. Header values never become
+facts (policy names are case-folded; rule 2 is case-sensitive): each test is
+made here, and only its result is a fact."
+  (let ((separator (and origin (search "://" origin))))
+    (append
+     (unless (member method '(:get :head :options)) (list '(unsafe-method)))  ; 1.
+     (when fetch-site (list '(fetch-site)))                                    ; 2.
+     (when (and fetch-site (or (string= fetch-site "same-origin")
+                               (string= fetch-site "none")))
+       (list '(fetch-site-trusted)))
+     (when origin (list '(origin)))                                            ; 3.
+     (when (and separator host                                                 ; 4.
+                (string-equal origin host :start1 (+ separator 3)))
+       (list '(origin-host-matches))))))
+
 (defun %cross-origin-verdict (&key method fetch-site origin host)
   "→ :ALLOW or :REFUSE for an unsafe-method check of one request (file header,
 Cross-origin requests): METHOD the request method keyword, FETCH-SITE, ORIGIN
-and HOST the Sec-Fetch-Site, Origin and Host header strings, or NIL."
-  ;; One cond, the header's four rules in order; it reads nothing else, so it
-  ;; can move to policy-protocol as it stands (rpc-backend-htmx#21).
-  (let ((separator (and origin (search "://" origin))))
-    (cond ((member method '(:get :head :options)) :allow)            ; 1. safe
-          (fetch-site                                                ; 2. Fetch Metadata
-           (if (or (string= fetch-site "same-origin") (string= fetch-site "none"))
-               :allow
-               :refuse))
-          ((null origin) :allow)                                     ; 3. neither header
-          ((and separator host                                       ; 4. Origin against Host
-                (string-equal origin host :start1 (+ separator 3)))
-           :allow)
-          (t :refuse))))
+and HOST the Sec-Fetch-Site, Origin and Host header strings, or NIL. Second
+value: the policy-protocol decision (its rule and trace say why)."
+  (let ((decision (stack-policy:evaluate-policy
+                   '%htmx-cross-origin
+                   (list :action "request"
+                         :context (%cross-origin-facts method fetch-site origin host)))))
+    (values (if (eq :forbid (stack-policy:decision-effect decision)) :refuse :allow)
+            decision)))
 
 (defun %cross-origin-refused-p (env)
   "True when %CROSS-ORIGIN-VERDICT refuses the request ENV (its method and its

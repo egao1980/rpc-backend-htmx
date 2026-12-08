@@ -48,6 +48,8 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 
 A session needs a secrets backend (ids) and a json-protocol backend (the stored record), e.g. crypto-backend-ironclad and json-backend-jzon; `htmx-app` checks both when sessions are on.
 
+0.6.1: the cross-origin rule (#21) and the token gate (#10) are policy-protocol policies; behaviour unchanged, and each decision names the rule that refused a request. New deps: `policy-protocol` 0.4.1, `logic-protocol` + `logic-backend-datalog` 0.5.0.
+
 0.6.0: request and response options.
 
 | Feature | API | State |
