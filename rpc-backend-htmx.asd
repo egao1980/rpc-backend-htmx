@@ -1,7 +1,7 @@
 (defsystem "rpc-backend-htmx"
   :version "0.7.0"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "rpc-protocol" "0.2.0")
                (:version "http-server-protocol" "0.6.0")
@@ -43,7 +43,7 @@
 (defsystem "rpc-backend-htmx/canvas"
   :version "0.7.0"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("rpc-backend-htmx"
                (:version "canvas-protocol" "0.3.0"))
