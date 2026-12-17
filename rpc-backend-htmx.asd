@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -41,7 +41,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -53,14 +53,15 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.7.0"
+  :version "0.7.1"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
-               (:version "rpc-protocol-json" "0.1.1")
+               (:version "rpc-protocol-json" "0.2.0")
                (:version "json-protocol" "0.2.4")
                (:version "json-backend-jzon" "0.2.4")
-               (:version "rpc-backend-http" "0.1.2")
+               ;; 0.7.1 (#32): 0.2.0 wants Host and application/json.
+               (:version "rpc-backend-http" "0.2.0")
                (:version "html-backend-plump" "0.1.1")
                (:version "crypto-backend-ironclad" "0.2.2")
                (:version "rove" "0.11.1"))
