@@ -10,13 +10,20 @@
     h))
 
 (defun jsonrpc (method params)
-  "POST one JSON-RPC request to rpc-backend-http's app over JSONRPC-HANDLER → decoded reply."
+  "POST one JSON-RPC request to rpc-backend-http's app over JSONRPC-HANDLER → decoded reply.
+The env carries what rpc-backend-http 0.2.0 checks: a Host naming the server
+and Content-Type application/json."
   (let* ((app (rpc-backend-http:make-rpc-app (h:jsonrpc-handler (transport) (handlers))
                                              :path "/rpc"))
          (body (rpc:encode-request-using-codec +json+ method params :id 1))
-         (res (funcall app (list :request-method :post :path-info "/rpc" :raw-body body
-                                 :headers (make-hash-table :test 'equal)))))
-    (rpc:decode-message-using-codec +json+ (first (third res)))))
+         (headers (make-hash-table :test 'equal)))
+    (setf (gethash "host" headers) "127.0.0.1:8080"
+          (gethash "content-type" headers) "application/json")
+    (let ((res (funcall app (list :request-method :post :path-info "/rpc" :raw-body body
+                                  :server-port 8080
+                                  :content-type "application/json"
+                                  :headers headers))))
+      (rpc:decode-message-using-codec +json+ (first (third res))))))
 
 (deftest jsonrpc-parity
   (dolist (name '("Ann" "<i>Zoë</i> & co"))
