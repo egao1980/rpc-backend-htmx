@@ -1,17 +1,19 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.7.1"
+  :version "0.7.2"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "rpc-protocol" "0.2.0")
                (:version "http-server-protocol" "0.6.0")
                (:version "http-protocol" "0.4.1")
-               (:version "sse-protocol" "0.1.1")
+               (:version "sse-protocol" "0.1.6")
                (:version "sse-backend-clack" "0.1.1")
                (:version "html-protocol" "0.1.1")
                (:version "mime-protocol" "0.3.1")
                (:version "encoding-protocol" "0.3.0")
-               (:version "secrets-protocol" "0.1.3")
+               (:version "secrets-protocol" "0.4.0")
+               ;; 0.7.2 (#36): built-in CSPRNG and JSON backends, so sessions need none loaded.
+               (:version "json-protocol" "0.17.0")
                ;; 0.5.0 (#19, #15): sessions through S0b's SESSION-HANDLER,
                ;; the trusted-proxy networks, the test client's cookie jar.
                (:version "session-protocol" "0.2.1")
@@ -41,7 +43,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.7.1"
+  :version "0.7.2"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -53,12 +55,12 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.7.1"
+  :version "0.7.2"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
-               (:version "json-protocol" "0.2.4")
+               (:version "json-protocol" "0.17.0")
                (:version "json-backend-jzon" "0.2.4")
                ;; 0.7.1 (#32): 0.2.0 wants Host and application/json.
                (:version "rpc-backend-http" "0.2.0")

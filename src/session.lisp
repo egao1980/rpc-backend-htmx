@@ -280,22 +280,12 @@ not be GATE-NAME, else HTMX-ERROR (500)."
                :message (format nil "Session cookie name ~A is the token gate's cookie name"
                                 name))))))
 
-(defun %check-session-backends ()
-  "Check b (server.lisp, Sessions): a missing secrets backend (the id) or
-json-protocol backend (the record) signals here, at HTMX-APP, never at a
-visitor's request. The record is thrown away."
-  (stack-session:encode-session-record
-   (stack-session:make-session :id (stack-session:generate-session-id)
-                               :created-at 0 :last-seen 0))
-  (values))
-
 (defun %session-layer (app transport manager gate-name)
   "APP itself when MANAGER is NIL, else the session layer around APP (file header)."
   (if (null manager)
       app
       (progn
         (%check-session-cookie-name manager gate-name)   ; a
-        (%check-session-backends)                        ; b
         (let ((prefix (htmx-transport-prefix transport))
               ;; Built once per HTMX-APP call: MAKE-HANDLER caches the class,
               ;; and this one instance serves every request.

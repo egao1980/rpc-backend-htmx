@@ -13,7 +13,7 @@ Uploads (0.2.0): a multipart part with a filename reaches the handler as its mim
 
 - Request keys (#2): names map to keywords with `find-symbol`, never `intern`, so a client cannot grow the KEYWORD package. Each handler accepts its key set, from its lambda list or a declared `:params` (`(people :params (:sort :page))`, `:params t` for any); a param it does not take is a 400 (`htmx-unknown-param`). At most `:max-params` fields per request (default 1000; 413).
 - Zero-arg canvases (#3): `(defun dashboard () …)` is called with no arguments; params sent to it are a 400. A lambda list the server cannot call (a required or `&optional` parameter) is an `htmx-error` when the table is built.
-- CSP and token gate (#4): `:csp` on `make-htmx-transport`, `make-canvas-htmx-transport` and `htmx-app` adds `Content-Security-Policy` to every response, streams and assets included (the canvas transport sends the brief's policy by default; the core is opt-in). `:token` gates the app: `htmx-token-url` gives a one-time URL whose single-use bootstrap token is exchanged for a separate, freshly generated session secret (secrets-protocol CSPRNG) in an HttpOnly, SameSite=Strict cookie; a used token, or any request without that cookie, is a 403. A secrets backend must be loaded (e.g. crypto-backend-ironclad).
+- CSP and token gate (#4): `:csp` on `make-htmx-transport`, `make-canvas-htmx-transport` and `htmx-app` adds `Content-Security-Policy` to every response, streams and assets included (the canvas transport sends the brief's policy by default; the core is opt-in). `:token` gates the app: `htmx-token-url` gives a one-time URL whose single-use bootstrap token is exchanged for a separate, freshly generated session secret (secrets-protocol CSPRNG) in an HttpOnly, SameSite=Strict cookie; a used token, or any request without that cookie, is a 403. The secret comes from secrets-protocol's built-in CSPRNG, or a loaded backend (e.g. crypto-backend-ironclad).
 
 0.4.0 (canvas-protocol#15, requires canvas-protocol 0.3.0): the asset route serves an app's own assets registered with `canvas:define-asset` / `canvas:register-asset` (names with `/`, e.g. `vendor/kit/kit.wasm`), with their content type (`application/wasm` for `.wasm`) and exact bytes, without a copy per request. `make-canvas-htmx-transport :page-scripts` picks the scripts per full page: rules `(selection . scripts)`, the selection `t` (every page) or a list of handler names as for `:page-keys`, the scripts `canvas:page :scripts` entries (`"app/main.js"`, `("vendor/kit/kit.mjs" :module t)`):
 
@@ -46,11 +46,13 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
   (canvas:el :p nil (format nil "~D answers" (length (h:htmx-session-value "answers")))))
 ```
 
-A session needs a secrets backend (ids) and a json-protocol backend (the stored record), e.g. crypto-backend-ironclad and json-backend-jzon; `htmx-app` checks both when sessions are on.
+Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids with its built-in OS CSPRNG and json-protocol 0.17.0 stores the record with its built-in JSON backend. A loaded backend (crypto-backend-ironclad, json-backend-jzon) is used when present.
 
 0.6.1: the cross-origin rule (#21) and the token gate (#10) are policy-protocol policies; behaviour unchanged, and each decision names the rule that refused a request. New deps: `policy-protocol` 0.4.1, `logic-protocol` + `logic-backend-datalog` 0.5.0.
 
 0.7.0 (#20): the token gate is [middleware-token-gate](https://github.com/egao1980/middleware-token-gate)'s `token-gate-handler` mixin, with this app's 403 and request boundary; same rules, same responses. The CSP stays the app's own layer, because each entry may set its own policy (0.6.0, #13). New dep: `middleware-token-gate` 0.1.0.
+
+0.7.2: sessions and the token gate need no backend loaded (#36; secrets-protocol 0.4.0, json-protocol 0.17.0). SSE data and comments go to sse-protocol 0.1.6 as they are, its encoder splits them at CR LF, CR and LF (#31); an id or retry with CR or LF is still an `htmx-error`.
 
 0.6.0: request and response options.
 
