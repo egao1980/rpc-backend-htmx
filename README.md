@@ -52,6 +52,8 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
 
 0.7.0 (#20): the token gate is [middleware-token-gate](https://github.com/egao1980/middleware-token-gate)'s `token-gate-handler` mixin, with this app's 403 and request boundary; same rules, same responses. The CSP stays the app's own layer, because each entry may set its own policy (0.6.0, #13). New dep: `middleware-token-gate` 0.1.0.
 
+0.7.2: sessions and the token gate need no backend loaded (#36; secrets-protocol 0.4.0, json-protocol 0.17.0). SSE data and comments go to sse-protocol 0.1.6 as they are, its encoder splits them at CR LF, CR and LF (#31); an id or retry with CR or LF is still an `htmx-error`.
+
 0.6.0: request and response options.
 
 | Feature | API | State |
