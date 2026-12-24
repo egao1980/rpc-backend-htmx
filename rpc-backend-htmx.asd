@@ -6,7 +6,7 @@
   :depends-on ((:version "rpc-protocol" "0.2.0")
                (:version "http-server-protocol" "0.6.0")
                (:version "http-protocol" "0.4.1")
-               (:version "sse-protocol" "0.1.1")
+               (:version "sse-protocol" "0.1.6")
                (:version "sse-backend-clack" "0.1.1")
                (:version "html-protocol" "0.1.1")
                (:version "mime-protocol" "0.3.1")

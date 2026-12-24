@@ -126,9 +126,9 @@
 ;;;   event of type EVENT-NAME whose data is the serialized HTMX-RESULT-NODES of
 ;;;   RESULT (the transport's; plain defaults when the stream has no transport).
 ;;;   Event names (a pair's or an sse-event's type) must match [A-Za-z0-9_.:-]+,
-;;;   else HTMX-ERROR. Data: CR LF and lone CR become LF before
-;;;   STACK-SSE:ENCODE-SSE-EVENT, so data cannot end a line early (sse-protocol's
-;;;   encoder splits on LF only — https://github.com/egao1980/sse-protocol/issues/10).
+;;;   else HTMX-ERROR, and so are an id or retry holding CR or LF. Data and
+;;;   comments go as they are: STACK-SSE:ENCODE-SSE-EVENT (sse-protocol 0.1.6)
+;;;   splits them at CR LF, CR and LF, so data cannot end a line early (#31).
 ;;;   Each event is written with STACK-SSE:WRITE-SSE-EVENT and flushed.
 ;;;   Sending on a closed stream is rpc-protocol's RPC-ERROR.
 ;;;   (HTMX-STREAM-KEEPALIVE stream) writes one sse-protocol keepalive
@@ -866,44 +866,33 @@ its :METHODS (HTMX-METHOD-NOT-ALLOWED, Allow those methods)."
     (error 'htmx-error :message (format nil "Refused SSE event name ~S" name)))
   name)
 
-(defun %lf (string)
-  "CR LF and lone CR → LF, so data cannot end an SSE line early
-(sse-protocol's encoder splits on LF only: sse-protocol#10)."
-  (if (not (find #\Return string))
-      string
-      (with-output-to-string (out)
-        (loop with n = (length string)
-              for i from 0 below n
-              for char = (char string i)
-              do (cond ((char/= char #\Return) (write-char char out))
-                       (t (write-char #\Linefeed out)
-                          (when (and (< (1+ i) n) (char= (char string (1+ i)) #\Linefeed))
-                            (incf i))))))))
-
 (defun %no-newline (value)
+  "VALUE, else HTMX-ERROR when it holds CR or LF: an id or retry refused as
+an event name is (sse-protocol 0.1.6 refuses them too, with SSE-ERROR)."
   (when (and value (find-if (lambda (c) (member c '(#\Return #\Linefeed))) (princ-to-string value)))
     (error 'htmx-error :message (format nil "Refused SSE field ~S" value)))
   value)
 
 (defmethod rpc-protocol:backend-rpc-send ((stream htmx-event-stream) message &key)
+  ;; Data and comment go as they are: sse-protocol 0.1.6 splits them at
+  ;; CR LF, CR and LF (sse-protocol#10, rpc-backend-htmx#31).
   (let ((event
           (etypecase message
             (stack-sse:sse-event
              ;; A copy: the caller's event is never mutated.
-             (let ((type (stack-sse:sse-event-type message))
-                   (comment (stack-sse:sse-event-comment message)))
+             (let ((type (stack-sse:sse-event-type message)))
                (stack-sse:make-sse-event
                 :event (and type (%event-name type))
-                :data (%lf (or (stack-sse:sse-event-data message) ""))
+                :data (or (stack-sse:sse-event-data message) "")
                 :id (%no-newline (stack-sse:sse-event-id message))
                 :retry (%no-newline (stack-sse:sse-event-retry message))
-                :comment (and comment (%lf comment)))))
+                :comment (stack-sse:sse-event-comment message))))
             (cons
              (stack-sse:make-sse-event
               :event (%event-name (car message))
-              :data (%lf (%html-string
-                          (htmx-result-nodes (htmx-event-stream-owner stream)
-                                             (cdr message)))))))))
+              :data (%html-string
+                     (htmx-result-nodes (htmx-event-stream-owner stream)
+                                        (cdr message))))))))
     (stack-sse:write-sse-event (htmx-event-stream-output stream) event :flush t)
     message))
 

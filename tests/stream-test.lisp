@@ -38,6 +38,25 @@
     (rpc:rpc-close s)
     (ok (signals (rpc:rpc-send s (cons "row" "x")) 'rpc:rpc-error) "closed")))
 
+(deftest sse-event-line-breaks
+  ;; #31: an sse-event's data and comment go to sse-protocol as they are; its
+  ;; encoder (0.1.6) splits them at CR LF, CR and LF. Id and retry: HTMX-ERROR.
+  (let* ((out (make-string-output-stream))
+         (s (h:make-htmx-event-stream out)))
+    (rpc:rpc-send s (sse:make-sse-event :event "e"
+                                        :data (format nil "a~Cb~C~Cc" #\Return #\Return #\Linefeed)
+                                        :comment (format nil "x~Cy" #\Return)))
+    (ok (equal (format nil ":x~%:y~%event: e~%data: a~%data: b~%data: c~%~%")
+               (get-output-stream-string out))
+        "CR and CR LF end a data or comment line, never the event")
+    (ok (signals (rpc:rpc-send s (sse:make-sse-event :event "e" :data "d"
+                                                     :id (format nil "1~C2" #\Return)))
+                 'h:htmx-error))
+    (ok (signals (rpc:rpc-send s (sse:make-sse-event :event "e" :data "d"
+                                                     :retry (format nil "1~%2")))
+                 'h:htmx-error))
+    (ok (equal "" (get-output-stream-string out)) "a refused event writes nothing")))
+
 (deftest sse-error-after-open
   (let ((r (sse-request (m "TICKER-FAIL") nil)))
     (ok (= 200 (h:htmx-reply-status r)))
