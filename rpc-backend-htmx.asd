@@ -11,7 +11,9 @@
                (:version "html-protocol" "0.1.1")
                (:version "mime-protocol" "0.3.1")
                (:version "encoding-protocol" "0.3.0")
-               (:version "secrets-protocol" "0.1.3")
+               (:version "secrets-protocol" "0.4.0")
+               ;; 0.7.2 (#36): built-in CSPRNG and JSON backends, so sessions need none loaded.
+               (:version "json-protocol" "0.17.0")
                ;; 0.5.0 (#19, #15): sessions through S0b's SESSION-HANDLER,
                ;; the trusted-proxy networks, the test client's cookie jar.
                (:version "session-protocol" "0.2.1")
@@ -58,7 +60,7 @@
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
-               (:version "json-protocol" "0.2.4")
+               (:version "json-protocol" "0.17.0")
                (:version "json-backend-jzon" "0.2.4")
                ;; 0.7.1 (#32): 0.2.0 wants Host and application/json.
                (:version "rpc-backend-http" "0.2.0")

@@ -61,16 +61,9 @@
 ;;;        Session cookie name <name> is the token gate's cookie name
 ;;;      (the two cookies coexist in one browser: the gate's holds the run's
 ;;;      secret, SameSite=Strict, the session's the visitor's id, SameSite=Lax);
-;;;   b. the backends a session needs are installed: it calls
-;;;        (STACK-SESSION:ENCODE-SESSION-RECORD
-;;;         (STACK-SESSION:MAKE-SESSION :id (STACK-SESSION:GENERATE-SESSION-ID)
-;;;                                     :created-at 0 :last-seen 0))
-;;;      once, so a missing secrets backend (session ids) signals
-;;;      SECRETS-PROTOCOL:SECRETS-ERROR and a missing json-protocol backend (the
-;;;      stored record) signals JSON-PROTOCOL:JSON-ERROR here, never at a
-;;;      visitor's request, as the gate's session secret does (Token gate).
-;;;      rpc-backend-htmx depends on the protocols, not on backends: the
-;;;      application loads them (crypto-backend-ironclad, json-backend-jzon).
+;;;   b. no backend check: secrets-protocol (0.4.0, OS CSPRNG) and
+;;;      json-protocol (0.17.0) have built-in backends, so a session needs
+;;;      none loaded (rpc-backend-htmx#36).
 ;;; BACKEND-RPC-SERVE / BACKEND-RPC-SERVE-STREAM serve the transport's sessions.
 ;;;
 ;;; HTMX-HANDLE-REQUEST (default method), per request:

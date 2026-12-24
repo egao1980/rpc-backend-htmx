@@ -253,18 +253,17 @@
                                                         :headers (list (cons "cookie" (s+ "sid=" sid))))))
               "HTMX-APP :sessions t: the app's own manager"))))))
 
-(deftest sessions-need-their-backends
-  (let ((tx (transport :sessions t)))
-    (let ((secrets-protocol:*secrets-backend* nil))
-      (ok (signals (h:htmx-app tx (session-handlers)) 'secrets-protocol:secrets-error)
-          "no CSPRNG: no app"))
-    (let ((stack-json:*json-backend* nil))
-      (ok (signals (h:htmx-app tx (session-handlers)) 'stack-json:json-error)
-          "no JSON backend: no app"))
+(deftest sessions-need-no-backend
+  ;; #36: secrets-protocol 0.4.0 and json-protocol 0.17.0 have built-in
+  ;; backends, so sessions work with neither backend variable set.
+  (with-clock ()
     (let ((secrets-protocol:*secrets-backend* nil)
           (stack-json:*json-backend* nil))
-      (ok (typep (h:htmx-app (transport) (session-handlers)) 'function)
-          "sessions off need neither"))))
+      (let ((c (session-client (session-transport))))
+        (call c "REMEMBER" :note "kept")
+        (ok (h:htmx-client-cookie c "sid") "a session id from the built-in CSPRNG")
+        (ok (equal "<p>kept</p>" (h:htmx-reply-body (h:htmx-request c (m "RECALL") nil)))
+            "the record round-trips through the built-in JSON backend")))))
 
 (deftest session-cookie-secure-over-https
   (with-clock ()

@@ -244,13 +244,15 @@
             "another app's session secret as its cookie")
         (ok (stringp (login fresh)) "and its bootstrap token is still unused")))))
 
-(deftest gated-app-needs-a-secrets-backend
+(deftest gated-app-needs-no-secrets-backend
+  ;; #36: secrets-protocol 0.4.0 has a built-in OS CSPRNG.
   (let ((secrets-protocol:*secrets-backend* nil))
-    (ok (typep (gated-transport) 'hc:canvas-htmx-transport) "the transport needs none")
-    (ok (signals (gated-client) 'secrets-protocol:secrets-error)
-        "HTMX-APP makes the session secret: no CSPRNG, no app")
-    (ok (typep (h:htmx-app (canvas-transport) (gated-handlers)) 'function)
-        "an ungated app needs none")))
+    (let* ((c (gated-client))
+           (session (login c)))
+      (ok (and (stringp session) (= 43 (length session)) (base64url-p session))
+          "the session secret from the built-in CSPRNG")
+      (ok (= 200 (h:htmx-reply-status (visit c +gated-url+ :headers (cookie session))))
+          "and it opens the gate"))))
 
 (deftest one-time-url-location
   (flet ((location (query)
