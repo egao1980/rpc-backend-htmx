@@ -101,7 +101,9 @@
                ;; 0.6.0 (#14 #18 #12 #13 #17 #27)
                (:file "options-test")
                ;; 0.6.1 (#21, #10): the policies against the 0.6.0 rules
-               (:file "policy-test"))
+               (:file "policy-test")
+               ;; 0.8.0 (#35): per-app context
+               (:file "app-context-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
