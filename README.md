@@ -30,7 +30,7 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 | Feature | API | State |
 |---------|-----|-------|
 | Sessions (#19) | `:sessions` on `make-htmx-transport`, `make-canvas-htmx-transport`, `htmx-app`: `nil` (default, off: 0.4.0 exactly), `t` (an in-memory store per transport), or a session-protocol `session-manager`. Built with session-protocol/middleware's `session-handler` on middleware-protocol, inside the token gate; the CSP header stays outermost and last | implemented |
-| Handler access | `(htmx-session)`, `(htmx-session-value key &optional default)` and its `setf`, `(htmx-session-regenerate)`, `(htmx-session-end)`; a `:call-stream` handler reads the session (committed at the stream's head), a write there is session-protocol's `session-write-error` | implemented |
+| Handler access | `(htmx-context)` (0.8.0, #35: the app's `:context`, every mode), `(htmx-session)`, `(htmx-session-value key &optional default)` and its `setf`, `(htmx-session-regenerate)`, `(htmx-session-end)`; a `:call-stream` handler reads the session (committed at the stream's head), a write there is session-protocol's `session-write-error` | implemented |
 | Cross-origin check | with sessions on, an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body | implemented |
 | Client address (#15) | `htmx-message-client-address`: `:remote-addr`, or with `:trusted-proxies` (addresses and CIDR networks, ip-protocol) the right-most untrusted `X-Forwarded-For` hop; spoofed headers ignored otherwise | implemented |
 | `Last-Event-ID` (#15) | `:last-event-id` in the message metadata, for a reconnecting `:call-stream` | implemented |
@@ -53,6 +53,16 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
 0.7.0 (#20): the token gate is [middleware-token-gate](https://github.com/egao1980/middleware-token-gate)'s `token-gate-handler` mixin, with this app's 403 and request boundary; same rules, same responses. The CSP stays the app's own layer, because each entry may set its own policy (0.6.0, #13). New dep: `middleware-token-gate` 0.1.0.
 
 0.7.2: sessions and the token gate need no backend loaded (#36; secrets-protocol 0.4.0, json-protocol 0.17.0). SSE data and comments go to sse-protocol 0.1.6 as they are, its encoder splits them at CR LF, CR and LF (#31); an id or retry with CR or LF is still an `htmx-error`.
+
+0.8.0 (#35): a per-app context. `(htmx-app transport handler :context object)` and `(jsonrpc-handler transport handlers :context object)` take any object (default `nil`, not checked, not copied). Every handler of that app reads it with `(htmx-context)`, or `(htmx-message-context h:*htmx-request*)`: `:call-response`, `:notify`, a plain GET, function handlers, JSON-RPC, and a `:call-stream` writer after the app returned. It travels on the message, so it needs no global table and no binding around the app. Two apps over one transport and one table each see their own; behind sessions and the token gate too. `nil` outside a request.
+
+```lisp
+(defvar *app* (h:htmx-app transport handlers :context backend))
+
+(defun progress (stream &key)              ; a :call-stream entry
+  (let ((backend (h:htmx-context)))        ; still BACKEND here
+    (rpc-protocol:rpc-send stream (cons "row" (status-of backend)))))
+```
 
 0.6.0: request and response options.
 

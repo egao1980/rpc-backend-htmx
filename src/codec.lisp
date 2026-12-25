@@ -387,7 +387,11 @@ the file header (Client address).")
 layer ran (0.5.0, #19). Handlers use HTMX-SESSION (session.lisp).")
    (title :initarg :title :initform nil :reader htmx-message-title
           :documentation "The handler-table entry's :TITLE, or NIL (0.6.0, #13); set
-when the server picks the entry."))
+when the server picks the entry.")
+   (context :initarg :context :initform nil :reader htmx-message-context
+            :documentation "The :CONTEXT of the HTMX-APP or JSONRPC-HANDLER serving this
+request, or NIL (0.8.0, #35): the same object on every request of an app; set by
+the server, never by the codec. Handlers use HTMX-CONTEXT (server.lisp)."))
   (:documentation "One decoded htmx request."))
 
 

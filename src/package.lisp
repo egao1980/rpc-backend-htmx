@@ -47,6 +47,6 @@
    #:htmx-client-remote-addr #:htmx-client-cookies #:htmx-client-cookie
    #:htmx-request #:htmx-request-url #:htmx-request-env
    #:htmx-reply #:htmx-reply-status #:htmx-reply-headers #:htmx-reply-header
-   #:htmx-reply-body #:htmx-reply-fragment #:htmx-reply-events))
+   #:htmx-reply-body #:htmx-reply-fragment #:htmx-reply-events #:htmx-message-context #:htmx-context))
 
 (in-package #:rpc-backend-htmx)
