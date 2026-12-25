@@ -174,5 +174,5 @@ handler does not take (rpc-backend-htmx#2); 0.2.1 had (stream &key)."
 
 (defmethod http-server-protocol:start ((server fake-server) &key background)
   (declare (ignore background))
-  (http-server-protocol:mark-running server t)
+  (setf (http-server-protocol:running-p server) t)
   server)
