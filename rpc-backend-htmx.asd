@@ -58,6 +58,7 @@
   :version "0.8.0"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
+               (:version "http-server-protocol" "0.11.0")
                (:version "canvas-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
                (:version "json-protocol" "0.17.0")
