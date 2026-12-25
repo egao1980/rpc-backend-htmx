@@ -2,7 +2,8 @@
 
 ;;; Server transport: a Clack app (http-server-protocol's app contract).
 ;;;
-;;; (HTMX-APP transport handler &key stream-handler csp token token-name sessions)
+;;; (HTMX-APP transport handler &key stream-handler csp token token-name sessions
+;;;           context)
 ;;;   → (lambda (env) → response)
 ;;;   HANDLER: an HTMX-HANDLERS table, a function (method params) → (values result
 ;;;   response-headers) as rpc-protocol's BACKEND-RPC-SERVE takes, or NIL.
@@ -13,6 +14,13 @@
 ;;;   this app, validated as MAKE-HTMX-TRANSPORT validates them (TYPE-ERROR when
 ;;;   HTMX-APP is called). SESSIONS T makes a fresh session manager for this
 ;;;   app; not supplied, the app uses the transport's manager (Sessions, below).
+;;;   CONTEXT (0.8.0, #35): any object, default NIL, never checked or copied;
+;;;   it belongs to this app (not the transport, not the table: two apps over
+;;;   one transport and one table each have their own). Every message this app
+;;;   hands to a callee carries it (HTMX-MESSAGE-CONTEXT), behind the gate and
+;;;   the session layer, so (HTMX-CONTEXT) gives the same (EQ) object in every
+;;;   mode: :call-response, :notify, a plain GET, function handlers, and the
+;;;   :call-stream writer after the app returned. NIL outside a request.
 ;;;   Per request the app (1) runs the token gate when a token is in force
 ;;;   (Token gate, below); (2) when the gate lets the request through, runs the
 ;;;   session layer when sessions are in force (session.lisp), which calls
@@ -67,7 +75,8 @@
 ;;; BACKEND-RPC-SERVE / BACKEND-RPC-SERVE-STREAM serve the transport's sessions.
 ;;;
 ;;; HTMX-HANDLE-REQUEST (default method), per request:
-;;; 1. Decode ENV with the transport's codec. Any condition → step 5.
+;;; 1. Decode ENV with the transport's codec. Any condition → step 5. The
+;;;    message gets the context of the app making this call (0.8.0, #35).
 ;;; 2. Pick the callee:
 ;;;    - table: FIND-HTMX-HANDLER on the method; absent → RPC-METHOD-NOT-FOUND
 ;;;      (404, nothing called). The entry's mode decides the response kind; a
@@ -273,7 +282,8 @@
 ;;; HttpOnly cookie jar. JSONRPC-HANDLER is not gated: the JSON-RPC server it
 ;;; runs in authenticates its own clients.
 ;;;
-;;; JSONRPC-HANDLER (transport handlers) → (lambda (method params) → string), for
+;;; JSONRPC-HANDLER (transport handlers &key context) → (lambda (method params)
+;;;   → string), for
 ;;;   any JSON-RPC server (rpc-backend-http MAKE-RPC-APP, …). Same table, same
 ;;;   functions, same fragments: the result is the exact body string the htmx
 ;;;   :call-response would send (a fragment; never a full page). No session
@@ -283,6 +293,8 @@
 ;;;   integers (→ decimal); anything else → RPC-INVALID-PARAMS. Unknown method or
 ;;;   a :call-stream entry → RPC-METHOD-NOT-FOUND. A :notify entry → "".
 ;;;   *HTMX-REQUEST* is bound to a message with no metadata.
+;;;   CONTEXT (0.8.0, #35): as HTMX-APP's, on the message of every call and
+;;;   notify; (HTMX-CONTEXT) reads it.
 ;;;   File params (0.2.0) have no JSON-RPC form: JSON-RPC handlers never see a
 ;;;   MIME-ENTITY. A value that is not a string or an integer (an object such
 ;;;   as {"filename": …, "content": …}, an array, a number with a fraction,
@@ -308,6 +320,17 @@
 
 (defvar *htmx-request* nil
   "The HTMX-MESSAGE being handled, bound while a handler runs.")
+
+(defvar *%app-context* nil
+  "0.8.0 (#35): the :CONTEXT of the HTMX-APP calling HTMX-HANDLE-REQUEST, for
+that call only. The primary method takes it into the message and re-binds NIL;
+handlers read the message (HTMX-CONTEXT), never this.")
+
+(defun htmx-context ()
+  "The :CONTEXT of the app serving the current request, or NIL; NIL outside a
+request (0.8.0, #35). File header, HTMX-APP."
+  (let ((message *htmx-request*))
+    (and message (htmx-message-context message))))
 
 (defparameter +default-csp+
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
@@ -497,10 +520,11 @@ mixin with the transport's 403 and the app's request boundary."))
           ((consp response) (add response))
           (t response))))
 
-(defun %handler-app (transport handler stream-handler)
-  "The innermost layer: 0.2.1's app."
+(defun %handler-app (transport handler stream-handler context)
+  "The innermost layer: 0.2.1's app. 0.8.0 (#35): CONTEXT for the message."
   (lambda (env)
-    (htmx-handle-request transport handler stream-handler env)))
+    (let ((*%app-context* context))
+      (htmx-handle-request transport handler stream-handler env))))
 
 (defun %gate-layer (app transport token token-name)
   "APP behind the token gate when TOKEN is in force, else APP itself. Each call
@@ -582,7 +606,8 @@ response gets %ENTRY-POLICY."
 (defun htmx-app (transport handler &key stream-handler
                                      (csp nil csp-p) (token nil token-p)
                                      (token-name nil token-name-p)
-                                     (sessions nil sessions-p))
+                                     (sessions nil sessions-p)
+                                     context)
   "Clack app serving HANDLER / STREAM-HANDLER through TRANSPORT, with its CSP,
 token gate and sessions (CSP, TOKEN, TOKEN-NAME, SESSIONS override the
 transport's when supplied). See the file header."
@@ -599,7 +624,7 @@ transport's when supplied). See the file header."
         (manager (if sessions-p
                      (%sessions-option sessions)
                      (htmx-transport-sessions transport))))
-    (%csp-layer (%gate-layer (%session-layer (%handler-app transport handler stream-handler)
+    (%csp-layer (%gate-layer (%session-layer (%handler-app transport handler stream-handler context)
                                              transport manager (and bootstrap name))
                              transport bootstrap name)
                 policy
@@ -666,6 +691,10 @@ environment (*HTMX-REQUEST*, a transport's specials), then unwinds."
 ;;; (%ACCEPT-PARAMS), all before the thunk is made, so a refused :call-stream
 ;;; request is a plain 400 and no stream opens. The thunk calls (apply fn
 ;;; params) / (apply fn stream params), never with :allow-other-keys (#3).
+;;; 0.8.0 (#35): before this, the default HTMX-HANDLE-REQUEST stores the app's
+;;; context (*%APP-CONTEXT*, bound by %HANDLER-APP for that call only, then
+;;; re-bound NIL) in the message; every callee, the stream writer included,
+;;; reads it from the message, never from a binding around the app call.
 (defun %resolve-callee (handler stream-handler message)
   "→ (values thunk mode). THUNK takes no argument (:call-response, :notify) or
 the event stream (:call-stream) and applies the callee's calling convention."
@@ -788,15 +817,19 @@ its :METHODS (HTMX-METHOD-NOT-ALLOWED, Allow those methods)."
                    :message (format nil "Method not allowed (~{~A~^ or ~})" methods))))))))
 
 (defmethod htmx-handle-request ((transport htmx-transport) handler stream-handler env)
-  (%with-error-response (transport)
-    (%entry-preflight (htmx-transport-codec transport) handler env)
-    (let ((message (rpc-protocol:decode-message-using-codec
-                    (htmx-transport-codec transport) env)))
-      (multiple-value-bind (thunk mode) (%resolve-callee handler stream-handler message)
-        (ecase mode
-          (:call-response (%respond-call transport thunk message))
-          (:notify (%respond-notify transport thunk message))
-          (:call-stream (%respond-stream transport thunk message env)))))))
+  (let ((context *%app-context*)
+        (*%app-context* nil))            ; taken: nothing below inherits it
+    (%with-error-response (transport)
+      (%entry-preflight (htmx-transport-codec transport) handler env)
+      (let ((message (rpc-protocol:decode-message-using-codec
+                      (htmx-transport-codec transport) env)))
+        ;; 0.8.0 (#35): the message carries the app's context from here on.
+        (setf (slot-value message 'context) context)
+        (multiple-value-bind (thunk mode) (%resolve-callee handler stream-handler message)
+          (ecase mode
+            (:call-response (%respond-call transport thunk message))
+            (:notify (%respond-notify transport thunk message))
+            (:call-stream (%respond-stream transport thunk message env))))))))
 
 (defmethod htmx-result-nodes ((transport t) result)
   (%plain-nodes result))
@@ -952,7 +985,7 @@ HTMX-TOO-MANY-PARAMS. File header, JSONRPC-HANDLER, Keys (1)–(3)."
         (t (error 'rpc-protocol:rpc-invalid-params
                   :message "Params must be an object of strings or integers"))))
 
-(defun jsonrpc-handler (transport handlers)
+(defun jsonrpc-handler (transport handlers &key context)
   "JSON-RPC handler over the same HANDLERS table. See the file header."
   (check-type transport htmx-transport)
   (check-type handlers htmx-handlers)
@@ -967,7 +1000,8 @@ HTMX-TOO-MANY-PARAMS. File header, JSONRPC-HANDLER, Keys (1)–(3)."
           (let ((*htmx-request* (make-instance 'htmx-message :method method :params plist
                                                              :unmapped-names unmapped
                                                              :mode :call-response
-                                                             :http-method :post)))
+                                                             :http-method :post
+                                                             :context context)))
             (multiple-value-bind (result headers) (apply (%entry-callee entry) plist)
               (when (and (typep result 'htmx-download) (not (eq (%entry-mode entry) :notify)))
                 (error 'htmx-error :message "A download has no JSON-RPC form"))

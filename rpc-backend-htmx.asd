@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.7.2"
+  :version "0.8.0"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -43,7 +43,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.7.2"
+  :version "0.8.0"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -55,7 +55,7 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.7.2"
+  :version "0.8.0"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "canvas-protocol" "0.3.0")
@@ -101,7 +101,9 @@
                ;; 0.6.0 (#14 #18 #12 #13 #17 #27)
                (:file "options-test")
                ;; 0.6.1 (#21, #10): the policies against the 0.6.0 rules
-               (:file "policy-test"))
+               (:file "policy-test")
+               ;; 0.8.0 (#35): per-app context
+               (:file "app-context-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
