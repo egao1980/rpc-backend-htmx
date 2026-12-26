@@ -124,6 +124,15 @@
   (ok (signals (h:make-htmx-handlers '(greet :methods (:put))) 'h:htmx-error))
   (ok (signals (h:make-htmx-handlers '(greet :methods ())) 'h:htmx-error)))
 
+(deftest notify-entries-take-post-only
+  (let ((get (h:htmx-request (client) (m "BUMP") nil)))
+    (ok (= 405 (h:htmx-reply-status get)))
+    (ok (equal "POST" (hdr get "Allow"))))
+  (ok (= 204 (h:htmx-reply-status (h:htmx-request (client) (m "BUMP") nil :http-method :post))))
+  (let ((both (client :handler (h:make-htmx-handlers '(bump :mode :notify :methods (:get :post))))))
+    (ok (= 204 (h:htmx-reply-status (h:htmx-request both (m "BUMP") nil))) "declared")
+    (ok (= 204 (h:htmx-reply-status (h:htmx-request both (m "BUMP") nil :http-method :post))))))
+
 (deftest entry-title
   (let* ((tx (hc:make-canvas-htmx-transport))
          (c (h:make-htmx-client (h:htmx-app tx (entry-handlers)) :codec (h:htmx-transport-codec tx))))
