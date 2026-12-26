@@ -126,9 +126,10 @@
 ;;; events are unchanged, and the session's Set-Cookie sits before the CSP
 ;;; header, which stays last.
 ;;;
-;;; Cross-origin requests (0.9.0, #42). MAKE-CANVAS-HTMX-TRANSPORT &key …
-;;; trusted-origins: the core option (server.lisp, Trusted origins), NIL here
-;;; too: a POST from another origin is a 403, with sessions and a token or not.
+;;; Cross-origin requests (0.9.0, #42; 0.10.0, #45). MAKE-CANVAS-HTMX-TRANSPORT
+;;; &key … trusted-origins allowed-hosts: the core options (server.lisp, Trusted
+;;; origins, Allowed hosts), NIL here too: a POST from another origin is a 403,
+;;; with sessions and a token or not, and so is a rebound Host.
 ;;;
 ;;; 0.6.0. MAKE-CANVAS-HTMX-TRANSPORT &key … index stream-close-event: the core
 ;;; options (codec.lisp, Index route; server.lisp, Stream close event).
@@ -253,7 +254,7 @@ rules; a malformed value → TYPE-ERROR, an unknown asset → CANVAS-ASSET-NOT-F
                                      page-keys page-scripts
                                      (csp t) token
                                      (token-name rpc-backend-htmx:+default-token-name+)
-                                     sessions trusted-origins index stream-close-event asset-cache-control)
+                                     sessions trusted-origins allowed-hosts index stream-close-event asset-cache-control)
   "A CANVAS-HTMX-TRANSPORT. See the file header (Page keys, Page scripts, Security,
 Sessions and request context)."
   (check-type asset-prefix (and string (satisfies rpc-backend-htmx::%slash-bounded-p)))
@@ -272,6 +273,8 @@ Sessions and request context)."
                  :sessions (rpc-backend-htmx::%sessions-option sessions)
                  :trusted-origins
                  trusted-origins
+                 :allowed-hosts
+                 allowed-hosts
                  :asset-prefix asset-prefix
                  :page-title page-title
                  :page-keys (and page-keys (%page-keys-option page-keys))
