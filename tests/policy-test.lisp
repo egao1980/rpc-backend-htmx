@@ -49,6 +49,16 @@
                (stack-policy:policy-rule-id (stack-policy:decision-rule decision))))
     (ok (plusp (length (stack-policy:policy-explain decision))))))
 
+(deftest cross-origin-trusted-origin-verdict
+  (dolist (fetch-site '(nil "same-site" "cross-site"))
+    (flet ((verdict (origin)
+             (values (h::%cross-origin-verdict :method :post :fetch-site fetch-site :origin origin
+                                               :host "localhost"
+                                               :trusted-origins '("https://app.example")))))
+      (ok (eq :allow (verdict "https://app.example")))
+      (ok (eq :refuse (verdict "https://app.example.evil.example")))
+      (ok (eq :refuse (verdict "https://evil.example"))))))
+
 ;;; The token gate: the decision from the gate's facts, then the bootstrap use.
 
 (defun %old-gate (count token-ok location cookie unused)

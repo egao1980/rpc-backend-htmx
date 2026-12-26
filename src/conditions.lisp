@@ -49,9 +49,9 @@ wrong or already used bootstrap token. server.lisp, Token gate."))
 
 (define-condition htmx-cross-origin (htmx-forbidden) ()
   (:default-initargs :message "Cross-origin request")
-  (:documentation "With sessions in force, an unsafe request (not GET, HEAD or OPTIONS) that
-a browser sent from another origin (0.5.0, #19): 403 before any session is begun
-or any body read. session.lisp, Cross-origin requests. Its report is
+  (:documentation "An unsafe request (not GET, HEAD or OPTIONS) that a browser sent from
+another origin (0.5.0, #19; every app since 0.9.0, #42): 403 before any session is
+begun or any body read. session.lisp, Cross-origin requests. Its report is
 \"htmx error 403: Cross-origin request\"; it never echoes a header value."))
 
 (define-condition htmx-method-not-allowed (htmx-error)

@@ -17,9 +17,8 @@
 ;;;   (sessions off: nothing else here runs). Otherwise checks a and b
 ;;;   (server.lisp, Sessions), builds the middleware handler once and returns
 ;;;   a Clack app that, per request (the gate already let it through):
-;;;   1. Cross-origin check (below). Refused → (HTMX-ERROR-RESPONSE transport
-;;;      <an HTMX-CROSS-ORIGIN>): 403, before any session is begun, the store
-;;;      is called or the body is read; nothing is called.
+;;;   1. The cross-origin check (below) already ran: since 0.9.0 it is its own
+;;;      layer around this one, so a refused request begins no session.
 ;;;   2. ENV :PATH-INFO does not start with the transport's prefix (not a
 ;;;      method call: the canvas asset route, a path outside the prefix) →
 ;;;      (funcall app env): no session is begun, the store is not called, no
@@ -81,21 +80,30 @@
 ;;;     stream boundary's (%STREAM-BOUNDARY, server.lisp), unchanged. A list
 ;;;     response is returned as it is.
 ;;;
-;;; Cross-origin requests (0.5.0, locked). The session cookie is SameSite=Lax
-;;; (session-protocol's default): a browser does not send it on a cross-site
-;;; POST, but a page on another subdomain of the same site (same-site) and a
-;;; browser without SameSite still can. So, with sessions in force, the
-;;; session layer refuses an unsafe request that a browser sent from another
-;;; origin. The rule is Go's net/http CrossOriginProtection (Go 1.25): Fetch
-;;; Metadata first, then Origin against Host. In order:
-;;;   1. ENV :REQUEST-METHOD :GET, :HEAD or :OPTIONS (safe) → allowed.
-;;;   2. A "sec-fetch-site" request header → allowed when it is exactly
+;;; Cross-origin requests (0.5.0; every app since 0.9.0, #42). A page the user
+;;; visits can post a form to any address the browser reaches, 127.0.0.1
+;;; included, with no script and no CORS preflight. A cookie does not stop it:
+;;; an app without a gate asks for none, and SameSite (the gate's Strict, the
+;;; session's Lax) looks at the site, not the origin, so a page on another port
+;;; of the same host or on a sibling subdomain still sends the cookie. So
+;;; HTMX-APP refuses an unsafe request that a browser sent from another origin,
+;;; with sessions and a token or without (until 0.8.0: only with sessions). The
+;;; rule is Go's net/http CrossOriginProtection (Go 1.25): Fetch Metadata first,
+;;; then Origin against Host. In order:
+;;;   1. ENV :REQUEST-METHOD :GET, :HEAD or :OPTIONS (safe) → allowed. A handler
+;;;      that changes something must not answer a GET: declare its entry
+;;;      :METHODS (:POST) (handlers.lisp, Entry options).
+;;;   2. The "origin" header is one of the app's TRUSTED-ORIGINS
+;;;      (STRING-EQUAL) → allowed.
+;;;   3. A "sec-fetch-site" request header → allowed when it is exactly
 ;;;      "same-origin" or "none" (a typed URL, a bookmark); any other value
 ;;;      ("same-site", "cross-site", anything else) → refused.
-;;;   3. No Sec-Fetch-Site and no "origin" header → allowed: not a browser, or
-;;;      a browser from before Fetch Metadata, which sends neither on a
-;;;      same-origin request.
-;;;   4. An Origin header and no Sec-Fetch-Site → allowed when its host, the
+;;;   4. No Sec-Fetch-Site and no "origin" header → allowed: not a browser (every
+;;;      current browser sends Origin on a cross-origin POST), or one from
+;;;      before Fetch Metadata, which sends neither on a same-origin request. A
+;;;      Referer is not read.
+;;;   5. An Origin header and no Sec-Fetch-Site (browsers send Fetch Metadata
+;;;      only to https and loopback addresses) → allowed when its host, the
 ;;;      text after its first "://" (an Origin is scheme://host[:port], RFC
 ;;;      6454 §6.2), is STRING-EQUAL to the "host" request header; anything
 ;;;      else ("null", no "://", no Host header, another host or port) →
@@ -105,16 +113,17 @@
 ;;;   Refused → HTMX-CROSS-ORIGIN's error response: 403, the fragment
 ;;;   <p role="alert">htmx error 403: Cross-origin request</p>, the transport's
 ;;;   error target and swap, the CSP header (outside). Header values are never
-;;;   echoed. It runs for every request through the session layer (any path),
-;;;   before the session is begun, the body is read or anything is called, so
-;;;   a cross-site PUT is a 403, not a 405. Not configurable in 0.5.0 (no
-;;;   trusted-origin list; a later minor, as Go's AddTrustedOrigin). With
-;;;   sessions off it never runs: 0.4.0 behaviour. The token gate needs no such
-;;;   check: its cookie is SameSite=Strict.
+;;;   echoed. It runs for every request past the gate (any path), before a
+;;;   session is begun, the body is read or anything is called, so a cross-site
+;;;   PUT is a 403, not a 405.
+;;;   TRUSTED-ORIGINS (server.lisp, Trusted origins) T turns the check off. A
+;;;   reverse proxy that rewrites Host needs the public origin listed for
+;;;   browsers that send no Fetch Metadata (rule 5).
 ;;;   The decision is a policy-protocol policy (0.6.1, #21) over facts made from
-;;;   the four values,
-;;;     (%CROSS-ORIGIN-VERDICT &key method fetch-site origin host) → :ALLOW | :REFUSE
-;;;   (METHOD the keyword, the other three the header strings or NIL); its second
+;;;   these values,
+;;;     (%CROSS-ORIGIN-VERDICT &key method fetch-site origin host trusted-origins)
+;;;     → :ALLOW | :REFUSE
+;;;   (METHOD the keyword, the next three the header strings or NIL); its second
 ;;;   value is the policy decision, whose rule and trace say why it refused.
 ;;;
 ;;; Handler access (0.5.0, locked). A handler reads and writes the visitor's
@@ -171,51 +180,75 @@
 ;;; ---------------------------------------------------------------------------
 
 (stack-policy:defpolicy %htmx-cross-origin (:default :permit)
-  ;; The header's rules 2 and 4 as forbids; rules 1 and 3 are the default.
+  ;; The header's rules 3 and 5 as forbids; rules 1, 2 and 4 are the default.
   ;; The facts (%CROSS-ORIGIN-FACTS) make the forbids exclusive, so their
   ;; order in the header is kept.
   (forbid :id "fetch-site-not-same-origin"
-          :when (and (unsafe-method) (fetch-site) (not (fetch-site-trusted)))
+          :when (and (unsafe-method) (not (origin-trusted)) (fetch-site) (not (fetch-site-trusted)))
           :feedback "Sec-Fetch-Site is neither same-origin nor none")
   (forbid :id "origin-not-host"
-          :when (and (unsafe-method) (not (fetch-site)) (origin) (not (origin-host-matches)))
+          :when (and (unsafe-method) (not (origin-trusted)) (not (fetch-site)) (origin)
+                     (not (origin-host-matches)))
           :feedback "no Sec-Fetch-Site, and the Origin's host is not the Host header"))
 
-(defun %cross-origin-facts (method fetch-site origin host)
+(defun %safe-method-p (method)
+  "True for the request methods the cross-origin rule lets through (rule 1)."
+  (member method '(:get :head :options)))
+
+(defun %cross-origin-facts (method fetch-site origin host trusted-origins)
   "The policy's context facts for one request. Header values never become
-facts (policy names are case-folded; rule 2 is case-sensitive): each test is
+facts (policy names are case-folded; rule 3 is case-sensitive): each test is
 made here, and only its result is a fact."
   (let ((separator (and origin (search "://" origin))))
     (append
-     (unless (member method '(:get :head :options)) (list '(unsafe-method)))  ; 1.
-     (when fetch-site (list '(fetch-site)))                                    ; 2.
+     (unless (%safe-method-p method) (list '(unsafe-method)))                  ; 1.
+     (when (and origin (member origin trusted-origins :test #'string-equal))   ; 2.
+       (list '(origin-trusted)))
+     (when fetch-site (list '(fetch-site)))                                    ; 3.
      (when (and fetch-site (or (string= fetch-site "same-origin")
                                (string= fetch-site "none")))
        (list '(fetch-site-trusted)))
-     (when origin (list '(origin)))                                            ; 3.
-     (when (and separator host                                                 ; 4.
+     (when origin (list '(origin)))                                            ; 4.
+     (when (and separator host                                                 ; 5.
                 (string-equal origin host :start1 (+ separator 3)))
        (list '(origin-host-matches))))))
 
-(defun %cross-origin-verdict (&key method fetch-site origin host)
+(defun %cross-origin-verdict (&key method fetch-site origin host trusted-origins)
   "→ :ALLOW or :REFUSE for an unsafe-method check of one request (file header,
 Cross-origin requests): METHOD the request method keyword, FETCH-SITE, ORIGIN
-and HOST the Sec-Fetch-Site, Origin and Host header strings, or NIL. Second
-value: the policy-protocol decision (its rule and trace say why)."
+and HOST the Sec-Fetch-Site, Origin and Host header strings, or NIL,
+TRUSTED-ORIGINS a list of origin strings. Second value: the policy-protocol
+decision (its rule and trace say why)."
   (let ((decision (stack-policy:evaluate-policy
                    '%htmx-cross-origin
                    (list :action "request"
-                         :context (%cross-origin-facts method fetch-site origin host)))))
+                         :context (%cross-origin-facts method fetch-site origin host
+                                                       trusted-origins)))))
     (values (if (eq :forbid (stack-policy:decision-effect decision)) :refuse :allow)
             decision)))
 
-(defun %cross-origin-refused-p (env)
+(defun %cross-origin-refused-p (env trusted-origins)
   "True when %CROSS-ORIGIN-VERDICT refuses the request ENV (its method and its
 Sec-Fetch-Site, Origin and Host headers; file header, Cross-origin requests)."
-  (eq :refuse (%cross-origin-verdict :method (getf env :request-method)
-                                     :fetch-site (%env-header env "sec-fetch-site")
-                                     :origin (%env-header env "origin")
-                                     :host (%env-header env "host"))))
+  (let ((method (getf env :request-method)))
+    (and (not (%safe-method-p method))  ; rule 1 without a policy run: every GET comes here
+         (eq :refuse (%cross-origin-verdict :method method
+                                            :fetch-site (%env-header env "sec-fetch-site")
+                                            :origin (%env-header env "origin")
+                                            :host (%env-header env "host")
+                                            :trusted-origins trusted-origins)))))
+
+(defun %cross-origin-layer (app transport trusted-origins)
+  "APP behind the cross-origin check (file header, Cross-origin requests), or APP
+itself when TRUSTED-ORIGINS is T."
+  (if (eq trusted-origins t)
+      app
+      (lambda (env)
+        ;; Inside the app's request boundary: an ERROR in the check refuses too.
+        (%with-error-response (transport)
+          (if (%cross-origin-refused-p env trusted-origins)
+              (htmx-error-response transport (make-condition 'htmx-cross-origin))
+              (funcall app env))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The S1 mixin: S0b's SESSION-HANDLER with the 5xx rule and the stream head
@@ -297,11 +330,7 @@ not be GATE-NAME, else HTMX-ERROR (500)."
             ;; Step 4: steps 1 to 3 inside the app's request boundary; its
             ;; value is returned as it is.
             (%with-error-response (transport)
-              (cond ((%cross-origin-refused-p env)                 ; 1. any path, any method
-                     (htmx-error-response transport (make-condition 'htmx-cross-origin)))
-                    ((not (%prefixp prefix (getf env :path-info))) ; 2. not a method call
-                     (funcall app env))
-                    (t (funcall session-app env)))))))))           ; 3. the middleware handler
+              (funcall (if (%prefixp prefix (getf env :path-info)) session-app app) env)))))))           ; 3. the middleware handler
 
 ;;; ---------------------------------------------------------------------------
 ;;; Handler access
