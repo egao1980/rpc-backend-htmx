@@ -54,6 +54,12 @@ another origin (0.5.0, #19; every app since 0.9.0, #42): 403 before any session 
 begun or any body read. session.lisp, Cross-origin requests. Its report is
 \"htmx error 403: Cross-origin request\"; it never echoes a header value."))
 
+(define-condition htmx-host-not-allowed (htmx-forbidden) ()
+  (:default-initargs :message "Host not allowed: list it in :allowed-hosts")
+  (:documentation "The Host header is not a name of this server (0.10.0, #45): 403
+for any method, before any session is begun or any body read. server.lisp,
+Allowed hosts. It never echoes the header."))
+
 (define-condition htmx-method-not-allowed (htmx-error)
   ((allow :initarg :allow :initform '(:get :post) :reader htmx-method-not-allowed-allow
           :documentation "The HTTP methods the resource takes, for the Allow header (0.6.0, #13)."))

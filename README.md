@@ -31,7 +31,7 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 |---------|-----|-------|
 | Sessions (#19) | `:sessions` on `make-htmx-transport`, `make-canvas-htmx-transport`, `htmx-app`: `nil` (default, off), `t` (an in-memory store per transport), or a session-protocol `session-manager`. Built with session-protocol/middleware's `session-handler` on middleware-protocol, inside the token gate; the CSP header stays outermost and last | implemented |
 | Handler access | `(htmx-context)` (0.8.0, #35: the app's `:context`, every mode), `(htmx-session)`, `(htmx-session-value key &optional default)` and its `setf`, `(htmx-session-regenerate)`, `(htmx-session-end)`; a `:call-stream` handler reads the session (committed at the stream's head), a write there is session-protocol's `session-write-error` | implemented |
-| Cross-origin check | an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body; until 0.8.0 only with sessions on, since 0.9.0 in every app | implemented |
+| Cross-origin check | an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body; until 0.8.0 only with sessions on, since 0.9.0 in every app. 0.10.0: a `Host` that is not the server's is a 403 too (`htmx-host-not-allowed`, `:allowed-hosts`) | implemented |
 | Client address (#15) | `htmx-message-client-address`: `:remote-addr`, or with `:trusted-proxies` (addresses and CIDR networks, ip-protocol) the right-most untrusted `X-Forwarded-For` hop; spoofed headers ignored otherwise | implemented |
 | `Last-Event-ID` (#15) | `:last-event-id` in the message metadata, for a reconnecting `:call-stream` | implemented |
 | Test client | `make-htmx-client :cookies t` (a cookie jar: Set-Cookie in, Cookie out, per client), `:remote-addr`; `htmx-client-cookies`, `htmx-client-cookie` | implemented |
@@ -63,6 +63,13 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
   (let ((backend (h:htmx-context)))        ; still BACKEND here
     (rpc-protocol:rpc-send stream (cons "row" (status-of backend)))))
 ```
+
+0.10.0 (#45, security): **a name that is not the server's is refused** (403, `htmx-host-not-allowed`), GET too. Until 0.9.0 an app without a token answered any `Host`: a page whose name was made to resolve to 127.0.0.1 (DNS rebinding) is same-origin for the browser, so it could run every handler and read the answers. The token gate stopped it.
+
+- By default a request from this machine must ask for `localhost`, `127.0.0.1` or `[::1]`; a request from another machine is not checked.
+- `:allowed-hosts` on `make-htmx-transport`, `make-canvas-htmx-transport` and `htmx-app`: a list such as `("app.example")`, then every request must ask for one of these or a loopback name. `:any` turns the check off.
+- **Breaking behind a proxy on the same machine** that passes the public `Host` on: list that name.
+- The rules moved to [middleware-cross-origin](https://github.com/egao1980/middleware-cross-origin); the cross-origin behaviour of 0.9.0 is unchanged.
 
 0.9.0 (#42, security): **every app refuses a POST from another origin**, with `:sessions` and `:token` or without. Until 0.8.0 the check ran only with sessions on, so:
 

@@ -3,7 +3,7 @@
 ;;; Server transport: a Clack app (http-server-protocol's app contract).
 ;;;
 ;;; (HTMX-APP transport handler &key stream-handler csp token token-name sessions
-;;;           trusted-origins context)
+;;;           trusted-origins allowed-hosts context)
 ;;;   → (lambda (env) → response)
 ;;;   HANDLER: an HTMX-HANDLERS table, a function (method params) → (values result
 ;;;   response-headers) as rpc-protocol's BACKEND-RPC-SERVE takes, or NIL.
@@ -165,7 +165,8 @@
 ;;;   Per-entry methods and CSP (0.6.0, #13): handlers.lisp, Entry options.
 ;;;
 ;;; MAKE-HTMX-TRANSPORT &key prefix max-body-bytes max-params trusted-proxies
-;;;   error-target error-swap csp token token-name sessions trusted-origins.
+;;;   error-target error-swap csp token token-name sessions trusted-origins
+;;;   allowed-hosts.
 ;;;   MAX-PARAMS (0.3.0) and TRUSTED-PROXIES (0.5.0, #15) go to the codec
 ;;;   (codec.lisp, Params and Client address). CSP, TOKEN, TOKEN-NAME and
 ;;;   TRUSTED-ORIGINS below; SESSIONS above; readers
@@ -183,6 +184,19 @@
 ;;;     compared whole with the Origin header, any case;
 ;;;   T — no check: any web page the user visits can run every handler that
 ;;;     takes POST. For an app that checks its requests itself.
+;;;   Anything else → TYPE-ERROR (CHECK-TYPE).
+;;;
+;;; Allowed hosts (0.10.0, #45). Every app refuses a request, GET too, whose
+;;; Host header is not a name of the server: 403, HTMX-HOST-NOT-ALLOWED. A page
+;;; whose name is made to resolve to 127.0.0.1 (DNS rebinding) is same-origin for
+;;; the browser; the name is what gives it away. ALLOWED-HOSTS, an option of the
+;;; same three, is:
+;;;   NIL (default) — a loopback peer (ENV :REMOTE-ADDR) must ask for localhost,
+;;;     127.0.0.1 or [::1]; another peer's Host is not checked;
+;;;   a list of "name" or "name:port" — every request must ask for one of these or
+;;;     a loopback name. Needed behind a proxy on the same machine that passes the
+;;;     public Host on, and wise on a LAN address;
+;;;   :ANY — no check.
 ;;;   Anything else → TYPE-ERROR (CHECK-TYPE).
 ;;;
 ;;; Content-Security-Policy (0.3.0, rpc-backend-htmx#4). CSP is:
@@ -378,6 +392,9 @@ apps (0.5.0, #19).")
                     :reader htmx-transport-trusted-origins
                     :documentation "NIL, a list of origins whose unsafe requests are let
 through, or T for any (0.9.0, #42).")
+   (allowed-hosts :initarg :allowed-hosts :initform nil
+                  :reader htmx-transport-allowed-hosts
+                  :documentation "NIL, a list of host names, or :ANY (0.10.0, #45).")
    (stream-close-event :initarg :stream-close-event :initform nil
                        :reader htmx-transport-stream-close-event
                        :documentation "NIL or the event sent after a stream's error event
@@ -455,41 +472,32 @@ header, Sessions."
   (check-type name (or null (satisfies %event-name-p)) "NIL or an event name of [A-Za-z0-9_.:-]")
   name)
 
-(defun %origin-string-p (object)
-  "True for an origin as a browser sends it: scheme://host or scheme://host:port,
-no path, no userinfo, no wildcard."
-  (and (stringp object)
-       (let ((separator (search "://" object)))
-         (and separator
-              (plusp separator)
-              (< (+ separator 3) (length object))
-              (every (lambda (char) (or (%token-char-p char) (find char "+.")))
-                     (subseq object 0 separator))
-              (every (lambda (char) (or (%token-char-p char) (find char ".:[]")))
-                     (subseq object (+ separator 3)))))))
-
-(defun %origin-list-p (object)
-  "True for a proper list of origin strings."
-  (and (%proper-list-p object) (every #'%origin-string-p object)))
-
 (defun %trusted-origins-option (trusted-origins)
   "TRUSTED-ORIGINS (NIL, T or a list of origin strings) → itself, a list fresh;
 else TYPE-ERROR. File header, Trusted origins."
-  (check-type trusted-origins (or (eql t) (satisfies %origin-list-p))
+  (check-type trusted-origins stack-middleware-cross-origin:trusted-origins
               "NIL, T or a list of origins, each scheme://host or scheme://host:port")
   (if (listp trusted-origins) (copy-list trusted-origins) t))
 
+(defun %allowed-hosts-option (allowed-hosts)
+  "ALLOWED-HOSTS (NIL, :ANY or a list of host names) → itself, a list fresh; else
+TYPE-ERROR. File header, Allowed hosts."
+  (check-type allowed-hosts stack-middleware-cross-origin:allowed-hosts
+              "NIL, :ANY or a list of \"name\" / \"name:port\" strings")
+  (if (listp allowed-hosts) (copy-list allowed-hosts) allowed-hosts))
+
 (defmethod initialize-instance :after ((transport htmx-transport) &key)
-  "Checks TRUSTED-ORIGINS for every way a transport is made."
-  (with-slots (trusted-origins) transport
-    (setf trusted-origins (%trusted-origins-option trusted-origins))))
+  "Checks TRUSTED-ORIGINS and ALLOWED-HOSTS for every way a transport is made."
+  (with-slots (trusted-origins allowed-hosts) transport
+    (setf trusted-origins (%trusted-origins-option trusted-origins)
+          allowed-hosts (%allowed-hosts-option allowed-hosts))))
 
 (defun make-htmx-transport (&key (prefix "/") (max-body-bytes +default-max-body-bytes+)
                               (max-params +default-max-params+) trusted-proxies index
                               (error-target +error-fragment-target+)
                               (error-swap +error-fragment-swap+)
                               csp token (token-name +default-token-name+)
-                              sessions trusted-origins stream-close-event)
+                              sessions trusted-origins allowed-hosts stream-close-event)
   "An HTMX-TRANSPORT. See the file header (MAKE-HTMX-TRANSPORT)."
   (make-instance 'htmx-transport
                  :codec (make-htmx-codec :prefix prefix :max-body-bytes max-body-bytes
@@ -505,6 +513,7 @@ else TYPE-ERROR. File header, Trusted origins."
                                  token-name
                                  (%token-name-option token-name))
                  :trusted-origins trusted-origins
+                 :allowed-hosts allowed-hosts
                  :sessions (%sessions-option sessions)))
 
 (defun htmx-token-url (url token &key (token-name +default-token-name+))
@@ -660,10 +669,12 @@ response gets %ENTRY-POLICY."
                                      (token-name nil token-name-p)
                                      (sessions nil sessions-p)
                                      (trusted-origins nil trusted-origins-p)
+                                     (allowed-hosts nil allowed-hosts-p)
                                      context)
   "Clack app serving HANDLER / STREAM-HANDLER through TRANSPORT, with its CSP,
 token gate, cross-origin check and sessions (CSP, TOKEN, TOKEN-NAME, SESSIONS,
-TRUSTED-ORIGINS override the transport's when supplied). See the file header."
+TRUSTED-ORIGINS, ALLOWED-HOSTS override the transport's when supplied). See the
+file header."
   (check-type transport htmx-transport)
   (check-type handler (or htmx-handlers function null))
   (check-type stream-handler (or function null))
@@ -677,13 +688,16 @@ TRUSTED-ORIGINS override the transport's when supplied). See the file header."
         (origins (if trusted-origins-p
                      (%trusted-origins-option trusted-origins)
                      (htmx-transport-trusted-origins transport)))
+        (hosts (if allowed-hosts-p
+                   (%allowed-hosts-option allowed-hosts)
+                   (htmx-transport-allowed-hosts transport)))
         (manager (if sessions-p
                      (%sessions-option sessions)
                      (htmx-transport-sessions transport))))
     (%csp-layer (%gate-layer (%cross-origin-layer
                               (%session-layer (%handler-app transport handler stream-handler context)
                                               transport manager (and bootstrap name))
-                              transport origins)
+                              transport origins hosts)
                              transport bootstrap name)
                 policy
                 (%entry-csp-p handler))))

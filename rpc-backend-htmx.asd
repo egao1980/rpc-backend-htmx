@@ -1,5 +1,5 @@
 (defsystem "rpc-backend-htmx"
-  :version "0.9.0"
+  :version "0.10.0"
   :description "htmx as an rpc-protocol transport + codec: Clack server, SSE streams, multipart uploads, CSP and token gate, visitor sessions, request context, test client (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -16,19 +16,17 @@
                (:version "json-protocol" "0.17.0")
                ;; 0.5.0 (#19, #15): sessions through S0b's SESSION-HANDLER,
                ;; the trusted-proxy networks, the test client's cookie jar.
-               (:version "session-protocol" "0.2.1")
-               (:version "session-protocol/middleware" "0.2.1")
-               (:version "middleware-protocol" "0.3.0")
-               (:version "middleware-backend-clack" "0.1.0")
+               (:version "session-protocol" "0.3.0")
+               (:version "session-protocol/middleware" "0.3.0")
+               (:version "middleware-protocol" "0.4.0")
+               (:version "middleware-backend-clack" "0.2.0")
                (:version "cache-protocol" "0.2.0")
                (:version "ip-protocol" "0.1.0")
                (:version "cl-cookie" "0.2.0")
                ;; 0.7.0 (#20): the token gate is middleware-token-gate's mixin.
                (:version "middleware-token-gate" "0.1.0")
-               ;; 0.6.1 (#10, #21): the token gate and cross-origin rule as policies.
-               (:version "policy-protocol" "0.4.1")
-               (:version "logic-protocol" "0.5.0")
-               (:version "logic-backend-datalog" "0.5.0")
+               ;; 0.10.0 (#45): the cross-origin rule is middleware-cross-origin's.
+               (:version "middleware-cross-origin" "0.1.0")
                "quri"
                "bordeaux-threads")
   :serial t
@@ -43,7 +41,7 @@
   :in-order-to ((test-op (test-op "rpc-backend-htmx/tests"))))
 
 (defsystem "rpc-backend-htmx/canvas"
-  :version "0.9.0"
+  :version "0.10.0"
   :description "canvas-protocol resolver + page/asset routes for rpc-backend-htmx (H4h-1b)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -55,12 +53,13 @@
                (:file "canvas")))
 
 (defsystem "rpc-backend-htmx/tests"
-  :version "0.9.0"
+  :version "0.10.0"
   :depends-on ("rpc-backend-htmx"
                "rpc-backend-htmx/canvas"
                (:version "http-server-protocol" "0.11.0")
                (:version "canvas-protocol" "0.3.0")
                (:version "rpc-protocol-json" "0.2.0")
+               (:version "policy-protocol" "0.4.1")
                (:version "json-protocol" "0.17.0")
                (:version "json-backend-jzon" "0.2.4")
                ;; 0.7.1 (#32): 0.2.0 wants Host and application/json.
@@ -99,6 +98,7 @@
                (:file "session-gate-test")
                (:file "session-stream-test")
                (:file "cross-origin-test")
+               (:file "host-test")
                ;; 0.6.0 (#14 #18 #12 #13 #17 #27)
                (:file "options-test")
                ;; 0.6.1 (#21, #10): the policies against the 0.6.0 rules
