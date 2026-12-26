@@ -31,7 +31,7 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 |---------|-----|-------|
 | Sessions (#19) | `:sessions` on `make-htmx-transport`, `make-canvas-htmx-transport`, `htmx-app`: `nil` (default, off), `t` (an in-memory store per transport), or a session-protocol `session-manager`. Built with session-protocol/middleware's `session-handler` on middleware-protocol, inside the token gate; the CSP header stays outermost and last | implemented |
 | Handler access | `(htmx-context)` (0.8.0, #35: the app's `:context`, every mode), `(htmx-session)`, `(htmx-session-value key &optional default)` and its `setf`, `(htmx-session-regenerate)`, `(htmx-session-end)`; a `:call-stream` handler reads the session (committed at the stream's head), a write there is session-protocol's `session-write-error` | implemented |
-| Cross-origin check | an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body; until 0.8.0 only with sessions on, since 0.9.0 in every app. 0.10.0: a `Host` that is not the server's is a 403 too (`htmx-host-not-allowed`, `:allowed-hosts`) | implemented |
+| Cross-origin check | an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body; until 0.8.0 only with sessions on, since 0.9.0 in every app. 0.10.0: a `Host` that is not the server's is a 403 too (`htmx-host-not-allowed`, `:allowed-hosts`). 0.11.0: also a GET from another origin that is not a navigation | implemented |
 | Client address (#15) | `htmx-message-client-address`: `:remote-addr`, or with `:trusted-proxies` (addresses and CIDR networks, ip-protocol) the right-most untrusted `X-Forwarded-For` hop; spoofed headers ignored otherwise | implemented |
 | `Last-Event-ID` (#15) | `:last-event-id` in the message metadata, for a reconnecting `:call-stream` | implemented |
 | Test client | `make-htmx-client :cookies t` (a cookie jar: Set-Cookie in, Cookie out, per client), `:remote-addr`; `htmx-client-cookies`, `htmx-client-cookie` | implemented |
@@ -64,6 +64,17 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
     (rpc-protocol:rpc-send stream (cons "row" (status-of backend)))))
 ```
 
+0.11.0 (#43, security): **a GET from another page no longer runs a handler.**
+
+- A GET or HEAD that a browser sends for another origin and that is not a navigation (`Sec-Fetch-Mode` present, not `navigate`) is a 403 (`htmx-cross-origin`): `<img src="http://127.0.0.1:8080/canvas/APP::DELETE-IT?id=1">`, a script's `fetch`. Links, `window.open`, the canvas assets and requests without `Sec-Fetch` headers pass as before. The rule is middleware-cross-origin 0.2.0.
+- `:notify` entries take POST only. `hx-get` to one is a 405; use `hx-post`, or declare `:methods (:get :post)`.
+- `htmx-public-paths` (generic, on the transport) lists the paths other sites may load. The canvas transport gives its asset prefix.
+- **Still open to a link, a GET form and an `<iframe>`**: they are navigations. Give every `:call-response` handler that changes something `:methods (:post)`:
+
+```lisp
+(h:make-htmx-handlers 'dashboard '(delete-it :methods (:post)))
+```
+
 0.10.0 (#45, security): **a name that is not the server's is refused** (403, `htmx-host-not-allowed`), GET too. Until 0.9.0 an app without a token answered any `Host`: a page whose name was made to resolve to 127.0.0.1 (DNS rebinding) is same-origin for the browser, so it could run every handler and read the answers. The token gate stopped it.
 
 - By default a request from this machine must ask for `localhost`, `127.0.0.1` or `[::1]`; a request from another machine is not checked.
@@ -80,19 +91,13 @@ The answer is a 403 (`htmx-cross-origin`). Requests with neither `Sec-Fetch-Site
 
 `:trusted-origins` on `make-htmx-transport`, `make-canvas-htmx-transport` and `htmx-app` lets other origins post: a list such as `("https://app.example" "http://localhost:3000")`. List the public origin when a reverse proxy rewrites `Host`. `t` turns the check off.
 
-**GET is not checked.** Any page can load `<img src="http://127.0.0.1:8080/canvas/APP::DELETE-IT?id=1">`, and an entry takes GET unless told otherwise. Give every handler that changes something `:methods (:post)`:
-
-```lisp
-(h:make-htmx-handlers 'dashboard '(delete-it :methods (:post)))
-```
-
 0.6.0: request and response options.
 
 | Feature | API | State |
 |---------|-----|-------|
 | Index route (#14) | `:index` (a handler symbol or `"PKG::NAME"`) on `make-htmx-transport`, `make-canvas-htmx-transport`, `make-htmx-codec`: a GET for exactly the prefix calls it, the query string as params | implemented |
 | Downloads (#12) | a `:call-response` handler returns `(make-htmx-download octets :content-type … :filename … :cache-control …)`: 200, the octets, `Content-Disposition: attachment` through mime-protocol (`filename*` when not ASCII), `Cache-Control: no-store` by default; never a full page; CSP and token gate as usual | implemented |
-| Per-entry options (#13) | handler entries take `:methods (:post)` (else 405 with `Allow`, before anything is decoded), `:title "…"` (canvas full page), `:csp` (a policy string, or `(:script-src ("'wasm-unsafe-eval'"))` added to the app's policy for that entry's responses only) | implemented |
+| Per-entry options (#13) | handler entries take `:methods (:post)` (the default of a `:notify` entry since 0.11.0; else 405 with `Allow`, before anything is decoded), `:title "…"` (canvas full page), `:csp` (a policy string, or `(:script-src ("'wasm-unsafe-eval'"))` added to the app's policy for that entry's responses only) | implemented |
 | Stream close event (#18) | `:stream-close-event "done"` on both transports: after a stream's `canvas-error` event the server sends that event too, so a live region with `sse-close "done"` stops reconnecting | implemented |
 | Asset validators (#17) | the canvas asset route sends `ETag` (the asset's SHA-256), answers `If-None-Match` with 304 and `HEAD` with headers only; `:asset-cache-control` sets `Cache-Control`. No `Range` yet | implemented |
 | Query decoding (#27) | query strings and urlencoded bodies go through http-server-protocol `query-params`; quri stays only for raw splitting in the token gate and the test client's URL parsing | implemented |

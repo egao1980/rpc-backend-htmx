@@ -91,9 +91,13 @@
 ;;;   - an unsafe request (not GET, HEAD or OPTIONS) from another origin →
 ;;;     HTMX-CROSS-ORIGIN's error response: 403, the fragment
 ;;;     <p role="alert">htmx error 403: Cross-origin request</p>;
+;;;   - since 0.11.0 (#43) a GET or HEAD from another origin with a
+;;;     Sec-Fetch-Mode other than "navigate" (an <img>, a script's fetch) → the
+;;;     same 403, except under (HTMX-PUBLIC-PATHS transport): the canvas assets;
 ;;;   - any request whose Host is not the server's → HTMX-HOST-NOT-ALLOWED's, 403.
-;;;   A handler that changes something must not answer a GET: declare its entry
-;;;   :METHODS (:POST) (handlers.lisp, Entry options).
+;;;   A link is a navigation and passes: a handler that changes something must
+;;;   not answer a GET. Declare its entry :METHODS (:POST), the default of a
+;;;   :NOTIFY entry (handlers.lisp, Entry options).
 ;;;   The refusal has the transport's error target and swap and the CSP header
 ;;;   (outside); header values are never echoed. The check runs for every request
 ;;;   past the gate (any path), before a session is begun, the body is read or
@@ -184,7 +188,8 @@ itself when both options turn it off."
                                       :app app
                                       :htmx-transport transport
                                       :cross-origin-trusted-origins trusted-origins
-                                      :cross-origin-allowed-hosts allowed-hosts))))
+                                      :cross-origin-allowed-hosts allowed-hosts
+                                      :cross-origin-public-paths (htmx-public-paths transport)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The S1 mixin: S0b's SESSION-HANDLER with the 5xx rule and the stream head

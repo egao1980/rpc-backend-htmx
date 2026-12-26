@@ -22,7 +22,9 @@
 ;;; duplicate name → HTMX-ERROR (status 500).
 ;;;
 ;;; Entry options (0.6.0, rpc-backend-htmx#13):
-;;;   :METHODS — a non-empty proper list of :GET and :POST (default both). A
+;;;   :METHODS — a non-empty proper list of :GET and :POST. Default: both, and
+;;;     (:POST) for a :NOTIFY entry (0.11.0, #43: it answers 204 and exists only
+;;;     for its effect, so no link, image or prefetch runs it). A
 ;;;     request with the other one → HTMX-METHOD-NOT-ALLOWED (405, Allow the
 ;;;     listed ones), before the body or any param is decoded, nothing called.
 ;;;   :TITLE — a string: the full page's title for this entry
@@ -322,7 +324,8 @@ tail (:mode :params :methods :title :csp); MODE defaults to :CALL-RESPONSE."
     (values mode
             (and params-p (%params-option (getf options :params)))
             params-p
-            (and (member :methods options) (%methods-option (getf options :methods)))
+            (cond ((member :methods options) (%methods-option (getf options :methods)))
+                  ((eq mode :notify) (list :post)))
             (and title (copy-seq title))
             (and (getf options :csp) (%entry-csp-option (getf options :csp))))))
 

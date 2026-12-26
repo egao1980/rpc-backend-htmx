@@ -355,6 +355,9 @@ else the canvas-protocol default) limited to HANDLERS."
        transport
        (make-condition 'rpc-backend-htmx:htmx-error :status 404 :message "Asset not found"))))
 
+(defmethod rpc-backend-htmx:htmx-public-paths ((transport canvas-htmx-transport))
+  (list* (canvas-transport-asset-prefix transport) (call-next-method)))
+
 (defmethod rpc-backend-htmx:htmx-handle-request :around
     ((transport canvas-htmx-transport) handler stream-handler env)
   (declare (ignore stream-handler))

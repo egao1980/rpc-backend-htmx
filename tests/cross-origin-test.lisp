@@ -149,6 +149,39 @@
                               :headers (origin-headers "cross-site" nil "localhost"))))
       "a link from another site opens the page"))
 
+;;; 0.11.0 (#43): a GET another origin's page makes that is not a navigation.
+(deftest-parametrize cross-origin-get
+    ((fetch-site fetch-mode allowed)
+     :ids ("link" "img" "fetch" "sibling-port" "own-page" "typed-url" "no-mode" "no-metadata")
+     ("cross-site" "navigate" t)
+     ("cross-site" "no-cors" nil)
+     ("cross-site" "cors" nil)
+     ("same-site" "cors" nil)
+     ("same-origin" "cors" t)
+     ("none" "navigate" t)
+     ("cross-site" nil t)
+     (nil nil t))
+  (let ((r (h:htmx-request (client) (m "GREET") nil
+                           :headers (append (origin-headers fetch-site nil "localhost")
+                                            (when fetch-mode
+                                              (list (cons "sec-fetch-mode" fetch-mode)))))))
+    (ok (= (if allowed 200 403) (h:htmx-reply-status r)))
+    (unless allowed
+      (ok (equal +cross-origin-fragment+ (h:htmx-reply-body r))))))
+
+(deftest cross-origin-get-of-an-asset
+  (flet ((status (path)
+           (h:htmx-reply-status
+            (h:htmx-request-env (canvas-client)
+                                (env :path path :headers '(("sec-fetch-site" . "cross-site")
+                                                           ("sec-fetch-mode" . "no-cors")))))))
+    (ok (= 200 (status "/canvas-assets/htmx.min.js")) "a sandboxed frame may load it")
+    (ok (= 403 (status "/canvas/X::Y")))))
+
+(deftest public-paths
+  (ok (null (h:htmx-public-paths (h:make-htmx-transport))))
+  (ok (equal '("/a/") (h:htmx-public-paths (hc:make-canvas-htmx-transport :asset-prefix "/a/")))))
+
 (deftest-parametrize trusted-origins
     ((trusted fetch-site origin allowed)
      :ids '("listed" "listed-any-case" "listed-no-fetch-metadata" "second" "other-origin"

@@ -545,6 +545,12 @@ See the file header (Token gate)."
 (defgeneric htmx-error-response (transport condition)
   (:documentation "Clack response for CONDITION (status + error fragment + HX headers)."))
 
+(defgeneric htmx-public-paths (transport)
+  (:documentation "0.11.0 (#43): the paths another site's page may load with GET
+(middleware-cross-origin, PUBLIC-PATHS), such as assets. Read when HTMX-APP makes
+the app.")
+  (:method ((transport htmx-transport)) '()))
+
 ;;; App wrapping (0.3.0, 0.5.0). File header, HTMX-APP, Content-Security-Policy,
 ;;; Token gate and Sessions. HTMX-APP composes four layers once, leaving out a
 ;;; layer that is off: CSP outermost (so the gate's 303 / 403 carry it too),
