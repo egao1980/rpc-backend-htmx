@@ -189,10 +189,10 @@
       (ok (equal "<p role=\"alert\">htmx error 500: No session (the app has no :sessions)</p>"
                  (h:htmx-reply-body w))))
     (ok (null (h:htmx-client-cookies c)) "no cookie ever")
-    (ok (= 200 (h:htmx-reply-status
+    (ok (= 403 (h:htmx-reply-status
                 (h:htmx-request c (m "SESSION-KIND") nil :http-method :post
                                                          :headers '(("sec-fetch-site" . "cross-site")))))
-        "no cross-origin check")
+        "0.9.0 (#42): the cross-origin check runs without sessions too")
     (ok (equal "<p>none</p>"
                (h:htmx-reply-body (h:htmx-request c (m "SESSION-KIND") nil
                                                   :headers '(("cookie" . "sid=AAAA"))))))

@@ -17,8 +17,8 @@
 (defun canvas-handlers ()
   (h:make-htmx-handlers 'people 'linker 'badge-canvas 'coerce-canvas))
 
-(defun canvas-transport ()
-  (hc:make-canvas-htmx-transport))
+(defun canvas-transport (&rest keys)
+  (apply #'hc:make-canvas-htmx-transport keys))
 
 (defun canvas-client (&optional (tx (canvas-transport)))
   (h:make-htmx-client (h:htmx-app tx (canvas-handlers)) :codec (h:htmx-transport-codec tx)))

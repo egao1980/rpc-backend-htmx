@@ -29,9 +29,9 @@ The scripts are same-origin, so the default CSP holds; a WASM toolkit that compi
 
 | Feature | API | State |
 |---------|-----|-------|
-| Sessions (#19) | `:sessions` on `make-htmx-transport`, `make-canvas-htmx-transport`, `htmx-app`: `nil` (default, off: 0.4.0 exactly), `t` (an in-memory store per transport), or a session-protocol `session-manager`. Built with session-protocol/middleware's `session-handler` on middleware-protocol, inside the token gate; the CSP header stays outermost and last | implemented |
+| Sessions (#19) | `:sessions` on `make-htmx-transport`, `make-canvas-htmx-transport`, `htmx-app`: `nil` (default, off), `t` (an in-memory store per transport), or a session-protocol `session-manager`. Built with session-protocol/middleware's `session-handler` on middleware-protocol, inside the token gate; the CSP header stays outermost and last | implemented |
 | Handler access | `(htmx-context)` (0.8.0, #35: the app's `:context`, every mode), `(htmx-session)`, `(htmx-session-value key &optional default)` and its `setf`, `(htmx-session-regenerate)`, `(htmx-session-end)`; a `:call-stream` handler reads the session (committed at the stream's head), a write there is session-protocol's `session-write-error` | implemented |
-| Cross-origin check | with sessions on, an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body | implemented |
+| Cross-origin check | an unsafe request from another origin (Sec-Fetch-Site, then Origin against Host, as Go's `CrossOriginProtection`) is a 403 (`htmx-cross-origin`) before any session or body; until 0.8.0 only with sessions on, since 0.9.0 in every app | implemented |
 | Client address (#15) | `htmx-message-client-address`: `:remote-addr`, or with `:trusted-proxies` (addresses and CIDR networks, ip-protocol) the right-most untrusted `X-Forwarded-For` hop; spoofed headers ignored otherwise | implemented |
 | `Last-Event-ID` (#15) | `:last-event-id` in the message metadata, for a reconnecting `:call-stream` | implemented |
 | Test client | `make-htmx-client :cookies t` (a cookie jar: Set-Cookie in, Cookie out, per client), `:remote-addr`; `htmx-client-cookies`, `htmx-client-cookie` | implemented |
@@ -62,6 +62,21 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
 (defun progress (stream &key)              ; a :call-stream entry
   (let ((backend (h:htmx-context)))        ; still BACKEND here
     (rpc-protocol:rpc-send stream (cons "row" (status-of backend)))))
+```
+
+0.9.0 (#42, security): **every app refuses a POST from another origin**, with `:sessions` and `:token` or without. Until 0.8.0 the check ran only with sessions on, so:
+
+- the default app (no sessions, no token) ran a handler for a form posted by any web page the user visited, on a loopback address too;
+- behind the token gate, a page on another port of the same host or on a sibling subdomain could do the same: `SameSite=Strict` stops other sites, and those are the same site.
+
+The answer is a 403 (`htmx-cross-origin`). Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, scripts) pass as before; only the token gate stops those.
+
+`:trusted-origins` on `make-htmx-transport`, `make-canvas-htmx-transport` and `htmx-app` lets other origins post: a list such as `("https://app.example" "http://localhost:3000")`. List the public origin when a reverse proxy rewrites `Host`. `t` turns the check off.
+
+**GET is not checked.** Any page can load `<img src="http://127.0.0.1:8080/canvas/APP::DELETE-IT?id=1">`, and an entry takes GET unless told otherwise. Give every handler that changes something `:methods (:post)`:
+
+```lisp
+(h:make-htmx-handlers 'dashboard '(delete-it :methods (:post)))
 ```
 
 0.6.0: request and response options.

@@ -3,17 +3,18 @@
 ;;; Server transport: a Clack app (http-server-protocol's app contract).
 ;;;
 ;;; (HTMX-APP transport handler &key stream-handler csp token token-name sessions
-;;;           context)
+;;;           trusted-origins context)
 ;;;   → (lambda (env) → response)
 ;;;   HANDLER: an HTMX-HANDLERS table, a function (method params) → (values result
 ;;;   response-headers) as rpc-protocol's BACKEND-RPC-SERVE takes, or NIL.
 ;;;   STREAM-HANDLER: a function (mode method params stream), as
 ;;;   BACKEND-RPC-SERVE-STREAM takes, or NIL.
-;;;   CSP, TOKEN, TOKEN-NAME (0.3.0, #4), SESSIONS (0.5.0, #19): when supplied
-;;;   (NIL included) they replace the transport's (HTMX-TRANSPORT-CSP …) for
-;;;   this app, validated as MAKE-HTMX-TRANSPORT validates them (TYPE-ERROR when
-;;;   HTMX-APP is called). SESSIONS T makes a fresh session manager for this
-;;;   app; not supplied, the app uses the transport's manager (Sessions, below).
+;;;   CSP, TOKEN, TOKEN-NAME (0.3.0, #4), SESSIONS (0.5.0, #19),
+;;;   TRUSTED-ORIGINS (0.9.0, #42): when supplied (NIL included) they replace
+;;;   the transport's (HTMX-TRANSPORT-CSP …) for this app, validated as
+;;;   MAKE-HTMX-TRANSPORT validates them (TYPE-ERROR when HTMX-APP is called).
+;;;   SESSIONS T makes a fresh session manager for this app; not supplied, the
+;;;   app uses the transport's manager (Sessions, below).
 ;;;   CONTEXT (0.8.0, #35): any object, default NIL, never checked or copied;
 ;;;   it belongs to this app (not the transport, not the table: two apps over
 ;;;   one transport and one table each have their own). Every message this app
@@ -22,17 +23,18 @@
 ;;;   mode: :call-response, :notify, a plain GET, function handlers, and the
 ;;;   :call-stream writer after the app returned. NIL outside a request.
 ;;;   Per request the app (1) runs the token gate when a token is in force
-;;;   (Token gate, below); (2) when the gate lets the request through, runs the
-;;;   session layer when sessions are in force (session.lisp), which calls
+;;;   (Token gate, below); (2) when the gate lets the request through, refuses
+;;;   an unsafe request from another origin (Trusted origins, below) and runs
+;;;   the session layer when sessions are in force (session.lisp), which calls
 ;;;   (3) (HTMX-HANDLE-REQUEST transport handler stream-handler env), or calls
 ;;;   (3) directly when sessions are off; (4) adds the CSP header to whatever
 ;;;   (1), (2) or (3) answered (Content-Security-Policy, below).
 ;;;   HTMX-HANDLE-REQUEST called directly does none of (1), (2) and (4): they
 ;;;   belong to the app, so they cover the canvas asset route and the canvas
-;;;   :around too. With no token, no sessions and no CSP in force, (1), (2) and
-;;;   (4) change nothing: the app answers what HTMX-HANDLE-REQUEST answers, as
-;;;   in 0.2.1.
-;;;   Order (0.5.0, locked): CSP outermost, then the gate, then sessions, then
+;;;   :around too. With no token, no sessions and no CSP in force, a request
+;;;   that (2) does not refuse gets what HTMX-HANDLE-REQUEST answers.
+;;;   Order (0.5.0, locked): CSP outermost, then the gate, then the cross-origin
+;;;   check (every app since 0.9.0, #42), then sessions, then
 ;;;   HTMX-HANDLE-REQUEST. The gate stays FIRST, so an unauthenticated request
 ;;;   never begins a session, never reaches the store and never has its body
 ;;;   read; the CSP header is on every response, the gate's 303 and 403, the
@@ -46,8 +48,8 @@
 ;;; Sessions (0.5.0, #19). SESSIONS, the option of MAKE-HTMX-TRANSPORT,
 ;;; MAKE-CANVAS-HTMX-TRANSPORT and HTMX-APP, is:
 ;;;   NIL (default) — no sessions: no session layer is built, no session code
-;;;     runs, HTMX-SESSION is NIL in every handler, no cross-origin check runs,
-;;;     and every response is byte-identical to 0.4.0.
+;;;     runs, HTMX-SESSION is NIL in every handler. The cross-origin check
+;;;     runs all the same (0.9.0, #42).
 ;;;   T — a fresh (STACK-SESSION:MAKE-SESSION-MANAGER): its store a
 ;;;     CACHE-SESSION-STORE over a fresh STACK-CACHE:IN-MEMORY-TTL-CACHE,
 ;;;     session-protocol's defaults (cookie "sid", SameSite=Lax, HttpOnly,
@@ -163,11 +165,25 @@
 ;;;   Per-entry methods and CSP (0.6.0, #13): handlers.lisp, Entry options.
 ;;;
 ;;; MAKE-HTMX-TRANSPORT &key prefix max-body-bytes max-params trusted-proxies
-;;;   error-target error-swap csp token token-name sessions. MAX-PARAMS (0.3.0)
-;;;   and TRUSTED-PROXIES (0.5.0, #15) go to the codec (codec.lisp, Params and
-;;;   Client address). CSP, TOKEN, TOKEN-NAME below; SESSIONS above; readers
+;;;   error-target error-swap csp token token-name sessions trusted-origins.
+;;;   MAX-PARAMS (0.3.0) and TRUSTED-PROXIES (0.5.0, #15) go to the codec
+;;;   (codec.lisp, Params and Client address). CSP, TOKEN, TOKEN-NAME and
+;;;   TRUSTED-ORIGINS below; SESSIONS above; readers
 ;;;   HTMX-TRANSPORT-CSP, HTMX-TRANSPORT-TOKEN, HTMX-TRANSPORT-TOKEN-NAME,
-;;;   HTMX-TRANSPORT-SESSIONS.
+;;;   HTMX-TRANSPORT-SESSIONS, HTMX-TRANSPORT-TRUSTED-ORIGINS.
+;;;
+;;; Trusted origins (0.9.0, #42). Every app refuses an unsafe request (not GET,
+;;; HEAD or OPTIONS) that a browser sent from another origin: 403,
+;;; HTMX-CROSS-ORIGIN (the rule: session.lisp, Cross-origin requests).
+;;; TRUSTED-ORIGINS, the option of MAKE-HTMX-TRANSPORT,
+;;; MAKE-CANVAS-HTMX-TRANSPORT and HTMX-APP, is:
+;;;   NIL (default) — only the app's own origin;
+;;;   a list of origins as a browser sends them, "https://app.example" or
+;;;     "http://localhost:3000" (no path, no wildcard, no default port),
+;;;     compared whole with the Origin header, any case;
+;;;   T — no check: any web page the user visits can run every handler that
+;;;     takes POST. For an app that checks its requests itself.
+;;;   Anything else → TYPE-ERROR (CHECK-TYPE).
 ;;;
 ;;; Content-Security-Policy (0.3.0, rpc-backend-htmx#4). CSP is:
 ;;;   NIL (the default of MAKE-HTMX-TRANSPORT) — no header: the core serves
@@ -246,7 +262,9 @@
 ;;;       is not stored. No Domain (host-only), no Max-Age / Expires (a session
 ;;;       cookie; the secret dies with the run). Path=/ covers the method prefix
 ;;;       and the asset prefix alike. HttpOnly: no script reads it; SameSite=
-;;;       Strict: no other site's page sends it (cross-site request forgery).
+;;;       Strict: no other site's page sends it. Another origin of the same
+;;;       site (another port of 127.0.0.1, a sibling subdomain) does; the
+;;;       cross-origin check refuses its unsafe requests (0.9.0, #42).
 ;;;    b. anything else → 403 (HTMX-FORBIDDEN): a used bootstrap token, a
 ;;;       wrong one, the session secret presented as one, the field twice —
 ;;;       even when the request also carries a valid cookie. A request that
@@ -356,12 +374,16 @@ request (0.8.0, #35). File header, HTMX-APP."
    (sessions :initarg :sessions :initform nil :reader htmx-transport-sessions
              :documentation "NIL or the STACK-SESSION:SESSION-MANAGER of the transport's
 apps (0.5.0, #19).")
+   (trusted-origins :initarg :trusted-origins :initform nil
+                    :reader htmx-transport-trusted-origins
+                    :documentation "NIL, a list of origins whose unsafe requests are let
+through, or T for any (0.9.0, #42).")
    (stream-close-event :initarg :stream-close-event :initform nil
                        :reader htmx-transport-stream-close-event
                        :documentation "NIL or the event sent after a stream's error event
 (0.6.0, #18)."))
   (:documentation "htmx server transport: an HTMX-CODEC, error-fragment placement, and
-the app's CSP, token gate and sessions. See the file header."))
+the app's CSP, token gate, cross-origin check and sessions. See the file header."))
 
 ;;; Option validation (0.3.0). Each returns the value to store or signals
 ;;; TYPE-ERROR (CHECK-TYPE, so STORE-VALUE is offered). File header,
@@ -433,12 +455,41 @@ header, Sessions."
   (check-type name (or null (satisfies %event-name-p)) "NIL or an event name of [A-Za-z0-9_.:-]")
   name)
 
+(defun %origin-string-p (object)
+  "True for an origin as a browser sends it: scheme://host or scheme://host:port,
+no path, no userinfo, no wildcard."
+  (and (stringp object)
+       (let ((separator (search "://" object)))
+         (and separator
+              (plusp separator)
+              (< (+ separator 3) (length object))
+              (every (lambda (char) (or (%token-char-p char) (find char "+.")))
+                     (subseq object 0 separator))
+              (every (lambda (char) (or (%token-char-p char) (find char ".:[]")))
+                     (subseq object (+ separator 3)))))))
+
+(defun %origin-list-p (object)
+  "True for a proper list of origin strings."
+  (and (%proper-list-p object) (every #'%origin-string-p object)))
+
+(defun %trusted-origins-option (trusted-origins)
+  "TRUSTED-ORIGINS (NIL, T or a list of origin strings) → itself, a list fresh;
+else TYPE-ERROR. File header, Trusted origins."
+  (check-type trusted-origins (or (eql t) (satisfies %origin-list-p))
+              "NIL, T or a list of origins, each scheme://host or scheme://host:port")
+  (if (listp trusted-origins) (copy-list trusted-origins) t))
+
+(defmethod initialize-instance :after ((transport htmx-transport) &key)
+  "Checks TRUSTED-ORIGINS for every way a transport is made."
+  (with-slots (trusted-origins) transport
+    (setf trusted-origins (%trusted-origins-option trusted-origins))))
+
 (defun make-htmx-transport (&key (prefix "/") (max-body-bytes +default-max-body-bytes+)
                               (max-params +default-max-params+) trusted-proxies index
                               (error-target +error-fragment-target+)
                               (error-swap +error-fragment-swap+)
                               csp token (token-name +default-token-name+)
-                              sessions stream-close-event)
+                              sessions trusted-origins stream-close-event)
   "An HTMX-TRANSPORT. See the file header (MAKE-HTMX-TRANSPORT)."
   (make-instance 'htmx-transport
                  :codec (make-htmx-codec :prefix prefix :max-body-bytes max-body-bytes
@@ -453,6 +504,7 @@ header, Sessions."
                  :token-name (if (equal token-name +default-token-name+)
                                  token-name
                                  (%token-name-option token-name))
+                 :trusted-origins trusted-origins
                  :sessions (%sessions-option sessions)))
 
 (defun htmx-token-url (url token &key (token-name +default-token-name+))
@@ -607,10 +659,11 @@ response gets %ENTRY-POLICY."
                                      (csp nil csp-p) (token nil token-p)
                                      (token-name nil token-name-p)
                                      (sessions nil sessions-p)
+                                     (trusted-origins nil trusted-origins-p)
                                      context)
   "Clack app serving HANDLER / STREAM-HANDLER through TRANSPORT, with its CSP,
-token gate and sessions (CSP, TOKEN, TOKEN-NAME, SESSIONS override the
-transport's when supplied). See the file header."
+token gate, cross-origin check and sessions (CSP, TOKEN, TOKEN-NAME, SESSIONS,
+TRUSTED-ORIGINS override the transport's when supplied). See the file header."
   (check-type transport htmx-transport)
   (check-type handler (or htmx-handlers function null))
   (check-type stream-handler (or function null))
@@ -621,11 +674,16 @@ transport's when supplied). See the file header."
         (name (if token-name-p
                   (%token-name-option token-name)
                   (htmx-transport-token-name transport)))
+        (origins (if trusted-origins-p
+                     (%trusted-origins-option trusted-origins)
+                     (htmx-transport-trusted-origins transport)))
         (manager (if sessions-p
                      (%sessions-option sessions)
                      (htmx-transport-sessions transport))))
-    (%csp-layer (%gate-layer (%session-layer (%handler-app transport handler stream-handler context)
-                                             transport manager (and bootstrap name))
+    (%csp-layer (%gate-layer (%cross-origin-layer
+                              (%session-layer (%handler-app transport handler stream-handler context)
+                                              transport manager (and bootstrap name))
+                              transport origins)
                              transport bootstrap name)
                 policy
                 (%entry-csp-p handler))))

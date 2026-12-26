@@ -92,3 +92,104 @@
             (ok (null (set-cookies reply)) (s+ label ": no Set-Cookie"))))
         (ok (= calls (store-count store)) "no session begun for a refused request"))
       (ok (equal "<p>x</p>" (call-body c "RECALL")) "the session is untouched"))))
+
+;;; 0.9.0 (#42): the check runs in every app, sessions or not, behind the token
+;;; gate or not; :TRUSTED-ORIGINS names the origins it lets through.
+
+(defun cross-origin-post (client headers)
+  "BUMP posted through CLIENT with HEADERS → (values status ran-p body)."
+  (let* ((before *bumps*)
+         (reply (h:htmx-request client (m "BUMP") nil :http-method :post :headers headers)))
+    (values (h:htmx-reply-status reply) (/= before *bumps*) (h:htmx-reply-body reply))))
+
+(defun logged-in-headers (client headers)
+  "HEADERS plus the gate's cookie CLIENT gets for the one-time URL."
+  (append headers
+          (cookie (set-cookie-value
+                   (visit client (h:htmx-token-url (canvas-url-of "BUMP") +token+))))))
+
+(deftest-parametrize cross-origin-without-sessions
+    ((fetch-site origin allowed)
+     :ids ("cross-site" "same-site" "foreign-origin" "null-origin" "other-port"
+           "same-origin" "typed" "own-origin" "no-headers")
+     ("cross-site" "https://evil.example" nil)
+     ("same-site" "http://localhost:3000" nil)
+     (nil "http://evil.example" nil)
+     (nil "null" nil)
+     (nil "http://localhost:3000" nil)
+     ("same-origin" "http://localhost" t)
+     ("none" nil t)
+     (nil "http://localhost" t)
+     (nil nil t))
+  (let ((headers (origin-headers fetch-site origin "localhost"))
+        (gated (gated-transport)))
+    (loop for (label client extra) in (list (list "core" (client))
+                                            (list "canvas" (client :transport (canvas-transport)))
+                                            (list "token gate" (client :transport gated) t))
+          do (multiple-value-bind (status ran body)
+                 (cross-origin-post client (if extra (logged-in-headers client headers) headers))
+               (if allowed
+                   (progn (ok (= 204 status) label)
+                     (ok ran (s+ label ": the handler ran")))
+                   (progn (ok (= 403 status) label)
+                     (ok (not ran) (s+ label ": the handler did not run"))
+                     (ok (equal +cross-origin-fragment+ body) label)))))))
+
+(deftest cross-origin-gate-refuses-first
+  (multiple-value-bind (status ran body)
+      (cross-origin-post (client :transport (gated-transport))
+                         (origin-headers "cross-site" "https://evil.example" "localhost"))
+    (ok (= 403 status))
+    (ok (not ran))
+    (ok (search "Forbidden" body) "no cookie: the gate's 403")))
+
+(deftest cross-origin-get-without-sessions
+  (ok (= 200 (h:htmx-reply-status
+              (h:htmx-request (client) (m "GREET") nil
+                              :headers (origin-headers "cross-site" nil "localhost"))))
+      "a link from another site opens the page"))
+
+(deftest-parametrize trusted-origins
+    ((trusted fetch-site origin allowed)
+     :ids '("listed" "listed-any-case" "listed-no-fetch-metadata" "second" "other-origin"
+            "other-port" "other-scheme" "no-origin" "null" "any" "any-null")
+     :rows '((("https://app.example") "cross-site" "https://app.example" t)
+             (("https://App.example") "cross-site" "https://app.example" t)
+             (("https://app.example") nil "https://app.example" t)
+             (("https://a.example" "http://localhost:3000") "same-site" "http://localhost:3000" t)
+             (("https://app.example") "cross-site" "https://evil.example" nil)
+             (("https://app.example") "cross-site" "https://app.example:8443" nil)
+             (("https://app.example") "cross-site" "http://app.example" nil)
+             (("https://app.example") "cross-site" nil nil)
+             (("https://app.example") "cross-site" "null" nil)
+             (t "cross-site" "https://evil.example" t)
+             (t nil "null" t)))
+  (let ((headers (origin-headers fetch-site origin "localhost")))
+    (loop for (label client)
+            in (list (list "core" (client :transport (transport :trusted-origins trusted)))
+                     (list "canvas" (client :transport (canvas-transport :trusted-origins trusted)))
+                     (list "htmx-app" (h:make-htmx-client
+                                       (h:htmx-app (transport) (handlers) :trusted-origins trusted)
+                                       :prefix +prefix+)))
+          do (multiple-value-bind (status ran) (cross-origin-post client headers)
+               (ok (= (if allowed 204 403) status) label)
+               (ok (eq allowed ran) label)))))
+
+(deftest trusted-origins-option
+  (ok (null (h:htmx-transport-trusted-origins (transport))) "none by default")
+  (ok (null (h:htmx-transport-trusted-origins (canvas-transport))))
+  (ok (equal '("https://a.example")
+             (h:htmx-transport-trusted-origins (transport :trusted-origins '("https://a.example")))))
+  (ok (= 403 (cross-origin-post
+              (h:make-htmx-client (h:htmx-app (transport :trusted-origins t) (handlers)
+                                              :trusted-origins nil)
+                                  :prefix +prefix+)
+              (origin-headers "cross-site" "https://evil.example" "localhost")))
+      "NIL on the app replaces the transport's")
+  (dolist (bad '("https://a.example" ("a.example") ("null") ("*") ("https://") ("https://a.example/")
+                 ("https://a.example/x") ("https://u@a.example") ("https://*.example") ("https://a b")
+                 (:any) ("https://a.example" . "x") :any))
+    (ok (signals (transport :trusted-origins bad) 'type-error) (format nil "transport ~s" bad))
+    (ok (signals (canvas-transport :trusted-origins bad) 'type-error) (format nil "canvas ~s" bad))
+    (ok (signals (h:htmx-app (transport) (handlers) :trusted-origins bad) 'type-error)
+        (format nil "app ~s" bad))))
