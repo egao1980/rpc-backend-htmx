@@ -343,6 +343,30 @@
                  (h:htmx-reply-body (h:htmx-request c (m "GREET") '(:name "Ann")
                                                     :headers (cookie session))))))))
 
+(deftest token-lifetime-and-replay
+  (dolist (make (list #'gated-transport
+                      (lambda (&rest keys) (apply #'transport :token +token+ keys))))
+    (ok (null (h:htmx-transport-token-lifetime (funcall make))) "none by default")
+    (ok (signals (funcall make :token-lifetime 0) 'type-error))
+    (ok (signals (funcall make :on-token-replay "f") 'type-error))
+    (let ((replay (lambda ())))
+      (ok (eq replay (h:htmx-transport-on-token-replay (funcall make :on-token-replay replay))))))
+  (testing "a second use in the lifetime ends the session and tells the app once"
+    (let* ((told 0)
+           (c (gated-client (gated-transport :token-lifetime 60
+                                             :on-token-replay (lambda () (incf told)))))
+           (session (login c))
+           (url (h:htmx-token-url +gated-url+ +token+)))
+      (ok (= 200 (h:htmx-reply-status (visit c +gated-url+ :headers (cookie session)))))
+      (ok (forbidden-p (visit c url)))
+      (ok (forbidden-p (visit c +gated-url+ :headers (cookie session))))
+      (ok (forbidden-p (visit c url)))
+      (ok (= 1 told))))
+  (testing "too late"
+    (let ((c (gated-client (gated-transport :token-lifetime 1/20))))
+      (sleep 0.1)
+      (ok (forbidden-p (visit c (h:htmx-token-url +gated-url+ +token+)))))))
+
 (deftest gate-over-rpc-serve
   (let* ((tx (gated-transport))
          (server (rpc:backend-rpc-serve tx (gated-handlers) :host "127.0.0.1" :port 18083
