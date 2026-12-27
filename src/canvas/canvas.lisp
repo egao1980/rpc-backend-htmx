@@ -254,6 +254,8 @@ rules; a malformed value → TYPE-ERROR, an unknown asset → CANVAS-ASSET-NOT-F
                                      page-keys page-scripts
                                      (csp t) token
                                      (token-name rpc-backend-htmx:+default-token-name+)
+                                     token-lifetime
+                                     on-token-replay
                                      sessions trusted-origins allowed-hosts index stream-close-event asset-cache-control)
   "A CANVAS-HTMX-TRANSPORT. See the file header (Page keys, Page scripts, Security,
 Sessions and request context)."
@@ -282,6 +284,10 @@ Sessions and request context)."
                  :error-target error-target
                  :error-swap error-swap
                  :csp (rpc-backend-htmx::%transport-csp csp)
+                 :token-lifetime
+                 token-lifetime
+                 :on-token-replay
+                 on-token-replay
                  :token (and token (rpc-backend-htmx::%token-option token))
                  :token-name (if (equal token-name rpc-backend-htmx:+default-token-name+)
                                  token-name

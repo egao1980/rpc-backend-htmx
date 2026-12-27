@@ -75,6 +75,8 @@ Sessions need no backend loaded (0.7.2, #36): secrets-protocol 0.4.0 makes ids w
 (h:make-htmx-handlers 'dashboard '(delete-it :methods (:post)))
 ```
 
+0.12.0: `:token-lifetime` (seconds) and `:on-token-replay` (a function) on both transports, for a one-time URL that others can read before the browser uses it (a browser opener's arguments are in the process list). The URL is refused after the lifetime. Its second use without the session cookie ends the session and calls the function once, so an app can close its open streams. Without a lifetime nothing changes. Needs `middleware-token-gate` 0.2.0.
+
 0.10.0 (#45, security): **a name that is not the server's is refused** (403, `htmx-host-not-allowed`), GET too. Until 0.9.0 an app without a token answered any `Host`: a page whose name was made to resolve to 127.0.0.1 (DNS rebinding) is same-origin for the browser, so it could run every handler and read the answers. The token gate stopped it.
 
 - By default a request from this machine must ask for `localhost`, `127.0.0.1` or `[::1]`; a request from another machine is not checked.

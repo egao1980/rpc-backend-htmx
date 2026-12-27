@@ -165,8 +165,8 @@
 ;;;   Per-entry methods and CSP (0.6.0, #13): handlers.lisp, Entry options.
 ;;;
 ;;; MAKE-HTMX-TRANSPORT &key prefix max-body-bytes max-params trusted-proxies
-;;;   error-target error-swap csp token token-name sessions trusted-origins
-;;;   allowed-hosts.
+;;;   error-target error-swap csp token token-name token-lifetime
+;;;   on-token-replay sessions trusted-origins allowed-hosts.
 ;;;   MAX-PARAMS (0.3.0) and TRUSTED-PROXIES (0.5.0, #15) go to the codec
 ;;;   (codec.lisp, Params and Client address). CSP, TOKEN, TOKEN-NAME and
 ;;;   TRUSTED-ORIGINS below; SESSIONS above; readers
@@ -249,6 +249,14 @@
 ;;;   [A-Za-z0-9_-], else TYPE-ERROR. Cookies are not isolated by port (RFC
 ;;;   6265 §8.5): two gated apps on one host (two runs on 127.0.0.1) need
 ;;;   distinct names, or the second login replaces the first run's cookie.
+;;; TOKEN-LIFETIME (0.12.0; default NIL) — NIL, or how many seconds after
+;;;   HTMX-APP the one-time URL is good for, else TYPE-ERROR. Give one when
+;;;   others can read the URL first: a browser opener's arguments are in the
+;;;   process list. Then TOKEN used a second time in its lifetime, by a request
+;;;   with no valid cookie, ends the session: every request is a 403 from then
+;;;   on, and ON-TOKEN-REPLAY (NIL or a function of no arguments) is called once,
+;;;   in the request's thread, to close what is still open, such as streams.
+;;;   Both on the transport only.
 ;;; (HTMX-TOKEN-URL url token &key (token-name +default-token-name+)) → URL plus
 ;;;   the field "<token-name>=<token>" ("?" first when URL has no "?", else
 ;;;   "&"): the one-time URL to open in a browser. URL a string without "#";
@@ -385,6 +393,13 @@ request (0.8.0, #35). File header, HTMX-APP."
    (token-name :initarg :token-name :initform +default-token-name+
                :reader htmx-transport-token-name
                :documentation "Cookie name and one-time URL field of the token gate.")
+   (token-lifetime :initarg :token-lifetime :initform nil
+                   :reader htmx-transport-token-lifetime
+                   :documentation "NIL or the seconds the one-time URL is good for (0.12.0).")
+   (on-token-replay :initarg :on-token-replay :initform nil
+                    :reader htmx-transport-on-token-replay
+                    :documentation "NIL or a function of no arguments, called when a
+replayed token ended the session (0.12.0).")
    (sessions :initarg :sessions :initform nil :reader htmx-transport-sessions
              :documentation "NIL or the STACK-SESSION:SESSION-MANAGER of the transport's
 apps (0.5.0, #19).")
@@ -487,8 +502,11 @@ TYPE-ERROR. File header, Allowed hosts."
   (if (listp allowed-hosts) (copy-list allowed-hosts) allowed-hosts))
 
 (defmethod initialize-instance :after ((transport htmx-transport) &key)
-  "Checks TRUSTED-ORIGINS and ALLOWED-HOSTS for every way a transport is made."
-  (with-slots (trusted-origins allowed-hosts) transport
+  "Checks the options that need no conversion by the makers, for every way a
+transport is made."
+  (with-slots (trusted-origins allowed-hosts token-lifetime on-token-replay) transport
+    (check-type token-lifetime (or null (real (0))) "NIL or a positive number of seconds")
+    (check-type on-token-replay (or null function))
     (setf trusted-origins (%trusted-origins-option trusted-origins)
           allowed-hosts (%allowed-hosts-option allowed-hosts))))
 
@@ -497,6 +515,8 @@ TYPE-ERROR. File header, Allowed hosts."
                               (error-target +error-fragment-target+)
                               (error-swap +error-fragment-swap+)
                               csp token (token-name +default-token-name+)
+                              token-lifetime
+                              on-token-replay
                               sessions trusted-origins allowed-hosts stream-close-event)
   "An HTMX-TRANSPORT. See the file header (MAKE-HTMX-TRANSPORT)."
   (make-instance 'htmx-transport
@@ -508,6 +528,10 @@ TYPE-ERROR. File header, Allowed hosts."
                  :error-target error-target
                  :error-swap error-swap
                  :csp (%transport-csp csp)
+                 :token-lifetime
+                 token-lifetime
+                 :on-token-replay
+                 on-token-replay
                  :token (and token (%token-option token))
                  :token-name (if (equal token-name +default-token-name+)
                                  token-name
@@ -570,6 +594,11 @@ mixin with the transport's 403 and the app's request boundary."))
   (declare (ignore request decision))
   (%forbidden (%htmx-gate-transport gate)))
 
+(defmethod stack-middleware-token-gate:token-gate-replayed ((gate %htmx-gate) request)
+  (declare (ignore request))
+  (let ((function (htmx-transport-on-token-replay (%htmx-gate-transport gate))))
+    (when function (funcall function))))
+
 (defun %with-csp (response csp)
   "RESPONSE (a list or a Clack streaming function) with
 (:content-security-policy CSP) as its last header; RESPONSE itself when CSP is NIL."
@@ -605,6 +634,8 @@ an unused bootstrap."
                                       :app app
                                       :token-gate-token token
                                       :token-gate-name token-name
+                                      :token-gate-lifetime
+                                      (htmx-transport-token-lifetime transport)
                                       :htmx-gate-transport transport))))
 
 (defvar *%entry-csp* nil
