@@ -58,6 +58,11 @@
 ;;;     ECL: EXT:FUNCTION-LAMBDA-LIST; a NIL second value is "not reported" (a
 ;;;       compiled anonymous function, and a compiled function whose lambda
 ;;;       list is (): ECL cannot tell those apart from missing).
+;;;     Miser: MISER-EXT:FUNCTION-LAMBDA-LIST; NIL NIL under (debug 0).
+;;;     CCL: CCL:ARGLIST. Read from compiled code it has no defaults, and a
+;;;       &key parameter is its key; %KEYS-AS-SPECIFIERS makes that ((KEY KEY)).
+;;;     ABCL: a generic function → MOP:GENERIC-FUNCTION-LAMBDA-LIST; any other
+;;;       function → EXT:ARGLIST, which reports no compiled closure.
 ;;;     Any other implementation: not reported.
 ;;;   A reported lambda list LL gives the key set:
 ;;;     &ALLOW-OTHER-KEYS in LL, or &REST in LL without &KEY → T;
@@ -194,9 +199,22 @@ HTMX-ERROR 500. See the file header (Key sets)."
              (pushnew key keys :test #'eq))))  ; a repeated key kept once, first place
         (t (%bad-entry "Handler :params must be T or a proper list of keywords: ~S" params))))
 
+#+ccl
+(defun %keys-as-specifiers (lambda-list)
+  "LAMBDA-LIST as CCL reads it from compiled code, where a &key parameter is the
+key itself (:A, or FOO for a non-keyword key): each one as ((KEY KEY))."
+  (let ((keys (member '&key lambda-list)))
+    (append (ldiff lambda-list keys)
+            (mapcar (lambda (parameter)
+                      (if (member parameter lambda-list-keywords)
+                          parameter
+                          `((,parameter ,parameter))))
+                    keys))))
+
 (defun %function-lambda-list (function)
   "(values lambda-list reportedp) for FUNCTION, as the implementation reports
-it (SBCL, ECL; elsewhere not reported). See the file header (Key sets)."
+it (SBCL, ECL, Miser, CCL, ABCL; elsewhere not reported). See the file header
+(Key sets)."
   (declare (ignorable function))
   #+sbcl
   (if (typep function 'generic-function)
@@ -210,7 +228,22 @@ it (SBCL, ECL; elsewhere not reported). See the file header (Key sets)."
     (if (and reportedp (listp lambda-list))
         (values lambda-list t)
         (values nil nil)))
-  #-(or sbcl ecl)
+  #+miser
+  (miser-ext:function-lambda-list function)
+  #+ccl
+  (multiple-value-bind (lambda-list source) (ccl:arglist function)
+    (case source
+      ((nil :unknown) (values nil nil))
+      (:analysis (values (%keys-as-specifiers lambda-list) t))
+      (t (values lambda-list t))))
+  #+abcl
+  (if (typep function 'generic-function)
+      (values (mop:generic-function-lambda-list function) t)
+      (multiple-value-bind (lambda-list reportedp) (ext:arglist function)
+        (if (and reportedp (listp lambda-list))
+            (values lambda-list t)
+            (values nil nil))))
+  #-(or sbcl ecl miser ccl abcl)
   (values nil nil))
 
 (defun %lambda-list-key (parameter)
